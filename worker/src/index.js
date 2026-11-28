@@ -100,7 +100,7 @@ const ALLOWED_ORIGINS = [
 const CACHE_TTL_MIN = 10;
 
 // Bei jeder Worker-Änderung hochzählen — /api/health zeigt damit, ob der Deploy angekommen ist
-const WORKER_VERSION = "2026-11-28.5 (nordstern-rauch-raeume)";
+const WORKER_VERSION = "2026-11-28.6 (nordstern-rauch-raeume-komplett)";
 // OP-Abgleich: Rechnungen mit Datum vor diesem Stichtag gelten als Altbestand
 const OP_STICHTAG = "2026-01-01";
 
@@ -3827,6 +3827,11 @@ const NORDSTERN_RAUCH_RAUM = {
   "Rauchmelder 5": ["Keller 1", "Keller"],
   "Rauchmelder 6": ["Flur OG", "Obergeschoss"],
   "Rauchmelder 7": ["Schlafen 1", "Obergeschoss"],
+  "Rauchmelder 8": ["Schlafen 2", "Obergeschoss"],
+  "Rauchmelder 9": ["Schlafen 3", "Obergeschoss"],
+  "Rauchmelder 10": ["Schlafen 4", "Obergeschoss"],
+  "Rauchmelder 11": ["Schlafen 5", "Obergeschoss"],
+  "Rauchmelder 12": ["Hobby", "Keller"],
 };
 // Anzeigenamen für Schloss/Tür wie im Dashboard
 const NORDSTERN_NAMEN = { "lock.nordstern": "Haustür", "binary_sensor.nordstern_tur": "Türsensor Haustür" };
