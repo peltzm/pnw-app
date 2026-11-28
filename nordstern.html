@@ -66,6 +66,8 @@ body{font-family:'Kodchasan','Segoe UI',-apple-system,BlinkMacSystemFont,sans-se
 .regler button:disabled{opacity:.4}
 .regler span{font-size:13px;font-weight:600;min-width:52px;text-align:center}
 .leer{color:var(--text-muted);font-size:13px;padding:6px 2px}
+.kachel.breit{grid-column:1/-1;min-height:0}
+.kachel .hinweis{font-size:15px;font-weight:600;margin-top:2px}
 
 .gate{max-width:420px;margin:70px auto;text-align:center;padding:0 16px}
 .gate .g-icon{font-size:44px;margin-bottom:10px}
@@ -196,6 +198,24 @@ function seit(iso){
 }
 const UNKLAR = ['unavailable','unknown'];
 
+/* Anzeigenamen bereinigen: Seriennummern, Gerätetypen, doppelte Namen
+ * („Thermo Flur OG Thermo Flur Og“) und technische Präfixe entfernen. */
+function schoenerName(name, kategorie){
+  let n = String(name||'')
+    .replace(/^Waste Collection Schedule\s+/i, '')
+    .replace(/\b[0-9A-F]{10,16}\b/g, '')
+    .replace(/\b[A-Z]{3}\d{7}\b/g, '')
+    .replace(/\b(R4M|HM-CC-RT-DN|HmIP-eTRV-B-2)\b/gi, '')
+    .replace(/\s{2,}/g, ' ').trim();
+  const w = n.split(' ');
+  if (w.length % 2 === 0){
+    const h = w.length/2;
+    if (w.slice(0,h).join(' ').toLowerCase() === w.slice(h).join(' ').toLowerCase()) n = w.slice(0,h).join(' ');
+  }
+  if (kategorie === 'heizung') n = n.replace(/^Therm(o|ostat)?\s+/i, '');
+  return n || name;
+}
+
 /* ── Laden & Zeichnen ──────────────────────────────────────── */
 let DATEN = null, laeuft = false;
 async function laden(neu, still){
@@ -228,7 +248,7 @@ function kachelHeizung(e){
       <button data-id="${esc(e.id)}" data-t="${s+0.5}" ${s+0.5>DATEN.grenzen.max?'disabled':''} aria-label="wärmer">+</button></div>`;
   }
   return `<div class="kachel ${heizt?'heizt':''} ${unklar?'unklar':''}">
-    <div class="name">${esc(e.name)}</div>
+    <div class="name">${esc(schoenerName(e.name,'heizung'))}</div>
     <div class="wert">${grad(e.ist)}<small> °C</small></div>
     <div class="neben">${unklar ? 'nicht erreichbar' : 'Soll '+grad(e.soll)+' °C'+(heizt?' · heizt':'')}</div>
     ${regler}
@@ -237,7 +257,7 @@ function kachelHeizung(e){
 function kachelRauch(e){
   const unklar = UNKLAR.includes(e.zustand), alarm = e.zustand === 'on';
   return `<div class="kachel ${unklar?'achtung':alarm?'schlecht':'gut'}">
-    <div class="name">${esc(e.name)}</div>
+    <div class="name">${esc(schoenerName(e.name,'rauch'))}</div>
     <div class="wert" style="font-size:17px">${unklar?'Keine Verbindung':alarm?'🔥 ALARM':'OK'}</div>
     <div class="neben">${esc(seit(e.geaendert))}</div></div>`;
 }
@@ -251,18 +271,44 @@ function kachelTuer(e){
     text = e.zustand==='on' ? 'Offen' : 'Geschlossen'; art = e.zustand==='on' ? 'achtung' : 'gut';
   }
   if (unklar){ text='Keine Verbindung'; art='unklar'; }
-  return `<div class="kachel ${art}"><div class="name">${esc(e.name)}</div>
+  return `<div class="kachel ${art}"><div class="name">${esc(schoenerName(e.name,'tuer'))}</div>
     <div class="wert" style="font-size:17px">${esc(text)}</div><div class="neben">${esc(seit(e.geaendert))}</div></div>`;
 }
-function kachelMuell(e){
-  let wert = e.zustand;
-  const n = Number(wert);
-  if (/^\d+$/.test(String(wert))) wert = n===0 ? 'Heute' : n===1 ? 'Morgen' : 'in '+n+' Tagen';
-  else if (/^\d{4}-\d{2}-\d{2}/.test(String(wert))) wert = wert.slice(8,10)+'.'+wert.slice(5,7)+'.'+wert.slice(0,4);
-  const bald = (/^\d+$/.test(String(e.zustand)) && n<=1);
-  return `<div class="kachel ${bald?'achtung':''}"><div class="name">${esc(e.name)}</div>
-    <div class="wert" style="font-size:17px">${esc(wert)}${e.einheit && !/^\d+$/.test(String(e.zustand))?'':''}</div>
-    ${e.termin?`<div class="neben">${esc(zeitDe(e.termin).slice(0,10))}</div>`:''}</div>`;
+function datumKurz(v){ const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(v||'')); return m ? m[3]+'.'+m[2]+'.'+m[1] : ''; }
+function tageText(n){ return n===0 ? 'Heute' : n===1 ? 'Morgen' : 'in '+n+' Tagen'; }
+/* Waste Collection Schedule: „X“ (Tage) und „X Datum“ werden zu einer Kachel
+ * je Tonne; reine Hinweistexte („Du musst heute …“) laufen über die volle Breite. */
+function muellZusammenfassen(liste){
+  const tonnen = new Map(), texte = [];
+  for (const e of liste){
+    const roh = String(e.zustand);
+    if (UNKLAR.includes(roh)) continue;
+    const name = schoenerName(e.name,'muell');
+    const istDatum = /\sDatum$/i.test(name) || /^\d{4}-\d{2}-\d{2}/.test(roh);
+    const istTage = /^\d+$/.test(roh);
+    if (!istDatum && !istTage){ texte.push({ name, text: roh }); continue; }
+    const basis = name.replace(/\s+Datum$/i,'');
+    const t = tonnen.get(basis) || { name: basis, tage: null, datum: '' };
+    if (istTage) t.tage = Number(roh);
+    if (istDatum) t.datum = datumKurz(roh);
+    if (!t.datum && e.termin) t.datum = datumKurz(e.termin);
+    tonnen.set(basis, t);
+  }
+  const ts = [...tonnen.values()].sort((x,y)=>(x.tage??999)-(y.tage??999));
+  return { texte, tonnen: ts };
+}
+function abschnittMuell(liste){
+  if (!liste.length) return '';
+  const { texte, tonnen } = muellZusammenfassen(liste);
+  let h = '<div class="abschnitt"><h2>Müll</h2><div class="raster">';
+  h += texte.map(t=>`<div class="kachel breit"><div class="name">${esc(t.name)}</div><div class="hinweis">${esc(t.text)}</div></div>`).join('');
+  h += tonnen.map(t=>{
+    const bald = t.tage!=null && t.tage<=1;
+    return `<div class="kachel ${bald?'achtung':''}"><div class="name">${esc(t.name)}</div>
+      <div class="wert" style="font-size:19px">${t.tage!=null ? tageText(t.tage) : esc(t.datum||'–')}</div>
+      ${t.tage!=null && t.datum ? `<div class="neben">${esc(t.datum)}</div>` : ''}</div>`;
+  }).join('');
+  return h + '</div></div>';
 }
 
 function abschnitt(titel, liste, fn, nachBereich){
@@ -276,7 +322,7 @@ function abschnitt(titel, liste, fn, nachBereich){
 
 function zeichne(){
   const L = DATEN.entitaeten || [];
-  const nach = k => L.filter(e=>e.kategorie===k).sort((a,b)=>a.name.localeCompare(b.name,'de'));
+  const nach = k => L.filter(e=>e.kategorie===k).sort((a,b)=>schoenerName(a.name,k).localeCompare(schoenerName(b.name,k),'de'));
   const rauch = nach('rauch'), tuer = nach('tuer'), heiz = nach('heizung'), muell = nach('muell');
   document.getElementById('stand').textContent = 'Stand ' + zeitDe(DATEN.stand);
 
@@ -287,7 +333,7 @@ function zeichne(){
   document.getElementById('alarme').innerHTML = alarme.join('');
 
   let h = '';
-  h += abschnitt('Müll', muell, kachelMuell, false);
+  h += abschnittMuell(muell);
   h += abschnitt('Türen &amp; Schloss', tuer, kachelTuer, false);
   h += abschnitt('Heizung', heiz, kachelHeizung, true);
   h += abschnitt('Rauchmelder', rauch, kachelRauch, true);
