@@ -100,7 +100,7 @@ const ALLOWED_ORIGINS = [
 const CACHE_TTL_MIN = 10;
 
 // Bei jeder Worker-Änderung hochzählen — /api/health zeigt damit, ob der Deploy angekommen ist
-const WORKER_VERSION = "2026-11-28.1 (nordstern-ha)";
+const WORKER_VERSION = "2026-11-28.2 (nordstern-ampeln)";
 // OP-Abgleich: Rechnungen mit Datum vor diesem Stichtag gelten als Altbestand
 const OP_STICHTAG = "2026-01-01";
 
@@ -3833,10 +3833,17 @@ async function buildNordstern(env, neu) {
   if (!neu && nordsternCache.daten && Date.now() - nordsternCache.am < NORDSTERN_CACHE_SEK * 1000) return nordsternCache.daten;
   const states = await (await haAnfrage(env, "/api/states")).json();
   const liste = [];
+  const batterien = []; // Kandidaten: Batteriesensoren, später auf Rauchmelder/Schloss eingeschränkt
+  const zahl = (v) => { const n = Number(v); return isFinite(n) ? n : null; };
   for (const s of states) {
+    const a = s.attributes || {};
+    const dom = s.entity_id.split(".")[0];
+    if ((dom === "sensor" || dom === "binary_sensor") && a.device_class === "battery") {
+      batterien.push({ id: s.entity_id, zustand: s.state, prozent: dom === "sensor" ? zahl(s.state) : null, niedrig: dom === "binary_sensor" ? s.state === "on" : null });
+      continue;
+    }
     const kat = nordsternKategorie(s);
     if (!kat) continue;
-    const a = s.attributes || {};
     const e = {
       id: s.entity_id,
       name: a.friendly_name || s.entity_id,
@@ -3844,6 +3851,7 @@ async function buildNordstern(env, neu) {
       zustand: s.state,
       geaendert: s.last_changed || null,
       bereich: "",
+      geschoss: "",
     };
     if (kat === "heizung") {
       e.ist = typeof a.current_temperature === "number" ? a.current_temperature : null;
@@ -3853,24 +3861,47 @@ async function buildNordstern(env, neu) {
       e.feuchte = typeof a.current_humidity === "number" ? a.current_humidity : null;
     } else if (kat === "rauch" || kat === "tuer") {
       e.klasse = a.device_class || (s.entity_id.startsWith("lock.") ? "lock" : null);
+      // manche Integrationen (Nuki) liefern die Batterie als Attribut
+      if (zahl(a.battery_level) != null) e.batterie = zahl(a.battery_level);
+      if (a.battery_critical === true) e.batterieKritisch = true;
     } else if (kat === "muell") {
       e.einheit = a.unit_of_measurement || null;
       e.termin = a.next_date || a.start_time || a.date || null;
     }
     liste.push(e);
   }
-  // Bereiche (HA-Areas) über die Template-API — fail-soft
-  if (liste.length) {
+  // Bereich, Geschoss (HA-Floors) und Gerät je Entität über die Template-API — fail-soft
+  const alleIds = [...liste.map((e) => e.id), ...batterien.map((b) => b.id)];
+  let info = {};
+  if (alleIds.length) {
     try {
-      const ids = JSON.stringify(liste.map((e) => e.id));
-      // Ausgabe als JSON-Objekt { entity_id: "Bereich" }; die äußeren Klammern als
+      const ids = JSON.stringify(alleIds);
+      // Ausgabe als JSON { entity_id: [Bereich, Geschoss, Geräte-ID] }; äußere Klammern als
       // Ausdruck, damit Jinja „{{%“ nicht als Ausdrucksbeginn liest
-      const tpl = "{{ '{' }}{%- for i in " + ids + " -%}{{ i | tojson }}:{{ (area_name(i) or '') | tojson }}{{ ',' if not loop.last }}{%- endfor -%}{{ '}' }}";
+      const tpl = "{{ '{' }}{%- for i in " + ids + " -%}{{ i | tojson }}:{{ [area_name(i) or '', floor_name(i) or '', device_id(i) or ''] | tojson }}{{ ',' if not loop.last }}{%- endfor -%}{{ '}' }}";
       const r = await haAnfrage(env, "/api/template", { method: "POST", body: JSON.stringify({ template: tpl }) });
-      const bereiche = JSON.parse(await r.text());
-      for (const e of liste) e.bereich = bereiche[e.id] || "";
+      info = JSON.parse(await r.text());
     } catch (err) {
-      console.warn(`[nordstern] Bereiche nicht ladbar: ${err.message}`);
+      console.warn(`[nordstern] Bereiche/Geschosse nicht ladbar: ${err.message}`);
+    }
+  }
+  const geraetVon = new Map();
+  for (const e of liste) {
+    const [bereich, geschoss, geraet] = info[e.id] || [];
+    e.bereich = bereich || "";
+    e.geschoss = geschoss || "";
+    if (geraet && (e.kategorie === "rauch" || e.kategorie === "tuer")) {
+      if (!geraetVon.has(geraet)) geraetVon.set(geraet, []);
+      geraetVon.get(geraet).push(e);
+    }
+  }
+  // Batteriewerte den Rauchmeldern/Schlössern desselben Geräts zuordnen
+  for (const b of batterien) {
+    const geraet = (info[b.id] || [])[2];
+    for (const e of geraetVon.get(geraet) || []) {
+      if (b.prozent != null) e.batterie = b.prozent;
+      if (b.niedrig === true) e.batterieKritisch = true;
+      if (b.niedrig === false && e.batterieKritisch == null) e.batterieKritisch = false;
     }
   }
   const daten = { stand: new Date().toISOString(), schalten: NORDSTERN_SCHALTEN, grenzen: { min: NORDSTERN_TEMP_MIN, max: NORDSTERN_TEMP_MAX }, entitaeten: liste };

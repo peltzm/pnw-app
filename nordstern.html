@@ -75,6 +75,25 @@ body{font-family:'Kodchasan','Segoe UI',-apple-system,BlinkMacSystemFont,sans-se
 .gate p{font-size:13px;color:var(--text-muted);margin-bottom:18px}
 .page-footer{text-align:center;font-size:11px;color:var(--text-hint);margin-top:28px}
 .page-footer a{color:var(--text-muted)}
+
+/* Startseite: Ampel-Kacheln */
+.haupt{display:grid;grid-template-columns:1fr;gap:12px}
+.ampel{display:flex;align-items:center;gap:14px;background:var(--surface);border:1px solid var(--border);border-left:8px solid var(--border-strong);border-radius:var(--radius-lg);padding:16px;cursor:pointer;text-align:left;font-family:inherit;color:inherit;width:100%}
+.ampel .a-icon{font-size:34px;line-height:1}
+.ampel .a-titel{font-size:18px;font-weight:700}
+.ampel .a-text{font-size:13px;color:var(--text-muted);margin-top:2px}
+.ampel .a-pfeil{margin-left:auto;font-size:22px;color:var(--text-hint)}
+.ampel.gruen{border-left-color:var(--ok);background:var(--ok-bg)}
+.ampel.gelb{border-left-color:#d4a017;background:#fff8e1}
+.ampel.rot{border-left-color:var(--error);background:var(--error-bg)}
+.punkt{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:0}
+.punkt.gruen{background:var(--ok)}.punkt.gelb{background:#d4a017}.punkt.rot{background:var(--error)}.punkt.grau{background:var(--text-hint)}
+.zurueck{background:none;border:none;font-family:inherit;font-size:14px;color:var(--accent);cursor:pointer;padding:4px 0;margin-bottom:8px}
+.kachel.k-gruen{border-left:4px solid var(--ok)}
+.kachel.k-gelb{border-left:4px solid #d4a017;background:#fff8e1}
+.kachel.k-rot{border-left:4px solid var(--error);background:var(--error-bg)}
+.kachel.k-grau{opacity:.6}
+.regelhinweis{font-size:11.5px;color:var(--text-hint);margin-top:6px}
 </style>
 </head>
 <body>
@@ -230,52 +249,141 @@ async function laden(neu, still){
   }finally{ laeuft = false; }
 }
 
-function gruppiere(liste){
-  const m = new Map();
-  for (const e of liste){ const b = e.bereich || 'Ohne Bereich'; if (!m.has(b)) m.set(b, []); m.get(b).push(e); }
-  return [...m.entries()].sort((a,b)=> a[0]==='Ohne Bereich' ? 1 : b[0]==='Ohne Bereich' ? -1 : a[0].localeCompare(b[0],'de'));
+/* ── Ampel-Regeln ──────────────────────────────────────────────
+ * Heizung (Abweichung Ist zu Soll in % vom Soll, nur erreichbare Thermostate):
+ *   grün  mehr als 50 % der Thermostate innerhalb ±15 %
+ *   gelb  mehr als 50 % innerhalb ±30 %
+ *   rot   sonst – oder mehr als 4 Thermostate nicht erreichbar
+ * Sicherheit:
+ *   rot   Rauchalarm, Rauchmelder nicht erreichbar, Batterie Rauchmelder/Nuki < 10 %
+ *   gelb  Batterie 10–25 %, Schloss nicht erreichbar
+ *   grün  sonst
+ * Müll:  rot heute/morgen · gelb übermorgen · grün sonst
+ * ───────────────────────────────────────────────────────────── */
+const HZ_GRUEN = 15, HZ_GELB = 30, HZ_MAX_OFFLINE = 4, BAT_ROT = 10, BAT_GELB = 25;
+const RANG = {gruen:0, gelb:1, rot:2};
+const schlimmer = (a,b) => RANG[a] >= RANG[b] ? a : b;
+
+function abweichung(e){
+  if (UNKLAR.includes(e.zustand) || e.ist==null || e.soll==null || !e.soll) return null;
+  return Math.abs(e.ist - e.soll) / e.soll * 100;
+}
+function farbeThermostat(e){
+  const d = abweichung(e);
+  if (d == null) return 'grau';
+  return d <= HZ_GRUEN ? 'gruen' : d <= HZ_GELB ? 'gelb' : 'rot';
+}
+function bewertungHeizung(liste){
+  const offline = liste.filter(e=>abweichung(e)==null).length;
+  const ok = liste.filter(e=>abweichung(e)!=null);
+  const n15 = ok.filter(e=>abweichung(e)<=HZ_GRUEN).length;
+  const n30 = ok.filter(e=>abweichung(e)<=HZ_GELB).length;
+  let farbe = !ok.length ? 'rot' : n15/ok.length > 0.5 ? 'gruen' : n30/ok.length > 0.5 ? 'gelb' : 'rot';
+  if (offline > HZ_MAX_OFFLINE) farbe = 'rot';
+  let text = ok.length ? `${n15} von ${ok.length} im Zielbereich (±${HZ_GRUEN} %)` : 'Keine Daten';
+  if (offline) text += ` · ${offline} nicht erreichbar`;
+  return { farbe, text };
+}
+function farbeBatterie(e){
+  if (e.batterieKritisch === true) return 'rot';
+  if (e.batterie == null) return 'gruen';
+  return e.batterie < BAT_ROT ? 'rot' : e.batterie <= BAT_GELB ? 'gelb' : 'gruen';
+}
+function farbeRauch(e){
+  if (e.zustand === 'on' || UNKLAR.includes(e.zustand)) return 'rot';
+  return farbeBatterie(e);
+}
+function farbeTuer(e){
+  if (UNKLAR.includes(e.zustand)) return e.id.startsWith('lock.') ? 'gelb' : 'gruen';
+  return e.id.startsWith('lock.') ? farbeBatterie(e) : 'gruen';
+}
+function bewertungSicherheit(rauch, tuer){
+  let farbe = 'gruen';
+  rauch.forEach(e => farbe = schlimmer(farbe, farbeRauch(e)));
+  tuer.forEach(e => farbe = schlimmer(farbe, farbeTuer(e)));
+  const alarm = rauch.filter(e=>e.zustand==='on').length;
+  const offline = rauch.filter(e=>UNKLAR.includes(e.zustand)).length;
+  const batt = [...rauch, ...tuer].filter(e=>farbeBatterie(e)!=='gruen').length;
+  const teile = [];
+  if (alarm) teile.push(`🔥 ${alarm} Rauchalarm`);
+  if (offline) teile.push(`${offline} Rauchmelder nicht erreichbar`);
+  if (batt) teile.push(`${batt} × Batterie schwach`);
+  return { farbe, text: teile.length ? teile.join(' · ') : `${rauch.length} Rauchmelder und Schloss in Ordnung` };
+}
+function bewertungMuell(tonnen){
+  const naechste = tonnen.filter(t=>t.tage!=null)[0];
+  if (!naechste) return { farbe:'gruen', text:'Keine Termine' };
+  const farbe = naechste.tage <= 1 ? 'rot' : naechste.tage === 2 ? 'gelb' : 'gruen';
+  const wann = naechste.tage===2 ? 'übermorgen' : tageText(naechste.tage).toLowerCase();
+  const gleich = tonnen.filter(t=>t.tage===naechste.tage).map(t=>t.name).join(', ');
+  return { farbe, text: `${gleich}: ${wann}` };
 }
 
+/* ── Geschosse ─────────────────────────────────────────────── */
+const GESCHOSS_ORDNUNG = ['Dachgeschoss','Obergeschoss','Erdgeschoss','Untergeschoss','Ohne Geschoss'];
+function geschossVon(e){
+  if (e.geschoss) return e.geschoss;
+  const t = (e.bereich+' '+e.name);
+  if (/\b(DG|Dachgeschoss)\b/i.test(t)) return 'Dachgeschoss';
+  if (/\b(OG|Obergeschoss)\b/i.test(t)) return 'Obergeschoss';
+  if (/\b(EG|Erdgeschoss)\b/i.test(t)) return 'Erdgeschoss';
+  if (/\b(UG|Keller|Untergeschoss)\b/i.test(t)) return 'Untergeschoss';
+  return 'Ohne Geschoss';
+}
+function nachGeschoss(liste){
+  const m = new Map();
+  for (const e of liste){ const g = geschossVon(e); if (!m.has(g)) m.set(g, []); m.get(g).push(e); }
+  const pos = g => { const i = GESCHOSS_ORDNUNG.indexOf(g); return i<0 ? 2.5 : i; };
+  return [...m.entries()].sort((a,b)=> pos(a[0])-pos(b[0]) || a[0].localeCompare(b[0],'de'));
+}
+
+/* ── Kacheln Detailansichten ───────────────────────────────── */
 function kachelHeizung(e){
   const unklar = UNKLAR.includes(e.zustand);
   const heizt = e.aktion === 'heating';
+  const f = farbeThermostat(e);
   let regler = '';
   if (DATEN.schalten && !unklar){
-    const s = e.soll ?? DATEN.grenzen.min;
+    const sv = e.soll ?? DATEN.grenzen.min;
     regler = `<div class="regler">
-      <button data-id="${esc(e.id)}" data-t="${s-0.5}" ${s-0.5<DATEN.grenzen.min?'disabled':''} aria-label="kälter">−</button>
-      <span>${grad(s)} °C</span>
-      <button data-id="${esc(e.id)}" data-t="${s+0.5}" ${s+0.5>DATEN.grenzen.max?'disabled':''} aria-label="wärmer">+</button></div>`;
+      <button data-id="${esc(e.id)}" data-t="${sv-0.5}" ${sv-0.5<DATEN.grenzen.min?'disabled':''} aria-label="kälter">−</button>
+      <span>${grad(sv)} °C</span>
+      <button data-id="${esc(e.id)}" data-t="${sv+0.5}" ${sv+0.5>DATEN.grenzen.max?'disabled':''} aria-label="wärmer">+</button></div>`;
   }
-  return `<div class="kachel ${heizt?'heizt':''} ${unklar?'unklar':''}">
+  return `<div class="kachel k-${f}">
     <div class="name">${esc(schoenerName(e.name,'heizung'))}</div>
     <div class="wert">${grad(e.ist)}<small> °C</small></div>
     <div class="neben">${unklar ? 'nicht erreichbar' : 'Soll '+grad(e.soll)+' °C'+(heizt?' · heizt':'')}</div>
     ${regler}
   </div>`;
 }
+function batterieText(e){
+  if (e.batterie != null) return `🔋 ${e.batterie.toLocaleString('de-DE',{maximumFractionDigits:0})} %`;
+  if (e.batterieKritisch === true) return '🔋 schwach';
+  return '';
+}
 function kachelRauch(e){
   const unklar = UNKLAR.includes(e.zustand), alarm = e.zustand === 'on';
-  return `<div class="kachel ${unklar?'achtung':alarm?'schlecht':'gut'}">
+  return `<div class="kachel k-${farbeRauch(e)}">
     <div class="name">${esc(schoenerName(e.name,'rauch'))}</div>
-    <div class="wert" style="font-size:17px">${unklar?'Keine Verbindung':alarm?'🔥 ALARM':'OK'}</div>
-    <div class="neben">${esc(seit(e.geaendert))}</div></div>`;
+    <div class="wert" style="font-size:17px">${unklar?'Nicht erreichbar':alarm?'🔥 ALARM':'OK'}</div>
+    <div class="neben">${[batterieText(e), seit(e.geaendert)].filter(Boolean).map(esc).join(' · ')}</div></div>`;
 }
 function kachelTuer(e){
   const unklar = UNKLAR.includes(e.zustand);
-  let text, art;
+  let text;
   if (e.id.startsWith('lock.')){
     const t = {locked:'Abgeschlossen', unlocked:'Nicht abgeschlossen', locking:'Schließt …', unlocking:'Öffnet …', jammed:'Blockiert', open:'Offen'};
-    text = t[e.zustand] || e.zustand; art = e.zustand==='locked' ? 'gut' : 'achtung';
-  } else {
-    text = e.zustand==='on' ? 'Offen' : 'Geschlossen'; art = e.zustand==='on' ? 'achtung' : 'gut';
-  }
-  if (unklar){ text='Keine Verbindung'; art='unklar'; }
-  return `<div class="kachel ${art}"><div class="name">${esc(schoenerName(e.name,'tuer'))}</div>
-    <div class="wert" style="font-size:17px">${esc(text)}</div><div class="neben">${esc(seit(e.geaendert))}</div></div>`;
+    text = t[e.zustand] || e.zustand;
+  } else text = e.zustand==='on' ? 'Offen' : 'Geschlossen';
+  if (unklar) text = 'Nicht erreichbar';
+  return `<div class="kachel k-${farbeTuer(e)}"><div class="name">${esc(schoenerName(e.name,'tuer'))}</div>
+    <div class="wert" style="font-size:17px">${esc(text)}</div>
+    <div class="neben">${[batterieText(e), seit(e.geaendert)].filter(Boolean).map(esc).join(' · ')}</div></div>`;
 }
+
 function datumKurz(v){ const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(v||'')); return m ? m[3]+'.'+m[2]+'.'+m[1] : ''; }
-function tageText(n){ return n===0 ? 'Heute' : n===1 ? 'Morgen' : 'in '+n+' Tagen'; }
+function tageText(n){ return n===0 ? 'Heute' : n===1 ? 'Morgen' : n===2 ? 'Übermorgen' : 'in '+n+' Tagen'; }
 /* Waste Collection Schedule: „X“ (Tage) und „X Datum“ werden zu einer Kachel
  * je Tonne; reine Hinweistexte („Du musst heute …“) laufen über die volle Breite. */
 function muellZusammenfassen(liste){
@@ -297,49 +405,58 @@ function muellZusammenfassen(liste){
   const ts = [...tonnen.values()].sort((x,y)=>(x.tage??999)-(y.tage??999));
   return { texte, tonnen: ts };
 }
-function abschnittMuell(liste){
-  if (!liste.length) return '';
-  const { texte, tonnen } = muellZusammenfassen(liste);
-  let h = '<div class="abschnitt"><h2>Müll</h2><div class="raster">';
-  h += texte.map(t=>`<div class="kachel breit"><div class="name">${esc(t.name)}</div><div class="hinweis">${esc(t.text)}</div></div>`).join('');
-  h += tonnen.map(t=>{
-    const bald = t.tage!=null && t.tage<=1;
-    return `<div class="kachel ${bald?'achtung':''}"><div class="name">${esc(t.name)}</div>
-      <div class="wert" style="font-size:19px">${t.tage!=null ? tageText(t.tage) : esc(t.datum||'–')}</div>
-      ${t.tage!=null && t.datum ? `<div class="neben">${esc(t.datum)}</div>` : ''}</div>`;
-  }).join('');
-  return h + '</div></div>';
-}
+function farbeTonne(t){ return t.tage==null ? 'gruen' : t.tage<=1 ? 'rot' : t.tage===2 ? 'gelb' : 'gruen'; }
 
-function abschnitt(titel, liste, fn, nachBereich){
-  if (!liste.length) return '';
-  let h = `<div class="abschnitt"><h2>${titel}</h2>`;
-  if (nachBereich){
-    for (const [b, l] of gruppiere(liste)) h += `<div class="bereich">${esc(b)}</div><div class="raster">${l.map(fn).join('')}</div>`;
-  } else h += `<div class="raster">${liste.map(fn).join('')}</div>`;
-  return h + '</div>';
-}
+/* ── Ansichten ─────────────────────────────────────────────── */
+const ANSICHTEN = {
+  heizung:   { icon:'🌡️', titel:'Heizung' },
+  sicherheit:{ icon:'🛡️', titel:'Sicherheit' },
+  muell:     { icon:'🗑️', titel:'Müll' }
+};
+function ansicht(){ const h = location.hash.replace('#',''); return ANSICHTEN[h] ? h : ''; }
+window.addEventListener('hashchange', ()=>{ if (DATEN) zeichne(); window.scrollTo(0,0); });
 
 function zeichne(){
   const L = DATEN.entitaeten || [];
   const nach = k => L.filter(e=>e.kategorie===k).sort((a,b)=>schoenerName(a.name,k).localeCompare(schoenerName(b.name,k),'de'));
   const rauch = nach('rauch'), tuer = nach('tuer'), heiz = nach('heizung'), muell = nach('muell');
+  const M = muellZusammenfassen(muell);
+  const bw = { heizung: bewertungHeizung(heiz), sicherheit: bewertungSicherheit(rauch, tuer), muell: bewertungMuell(M.tonnen) };
   document.getElementById('stand').textContent = 'Stand ' + zeitDe(DATEN.stand);
 
-  const alarme = [];
-  rauch.filter(e=>e.zustand==='on').forEach(e=>alarme.push(`<div class="alarm">🔥 Rauchmelder-Alarm: ${esc(e.name)}</div>`));
-  const offline = rauch.filter(e=>UNKLAR.includes(e.zustand)).length;
-  if (offline) alarme.push(`<div class="alarm warn">⚠ ${offline} Rauchmelder ohne Verbindung</div>`);
-  document.getElementById('alarme').innerHTML = alarme.join('');
+  // Rauchalarm immer oben, egal in welcher Ansicht
+  document.getElementById('alarme').innerHTML = rauch.filter(e=>e.zustand==='on')
+    .map(e=>`<div class="alarm">🔥 Rauchmelder-Alarm: ${esc(schoenerName(e.name,'rauch'))}</div>`).join('');
 
+  const v = ansicht();
   let h = '';
-  h += abschnittMuell(muell);
-  h += abschnitt('Türen &amp; Schloss', tuer, kachelTuer, false);
-  h += abschnitt('Heizung', heiz, kachelHeizung, true);
-  h += abschnitt('Rauchmelder', rauch, kachelRauch, true);
-  if (!h) h = '<div class="leer">Keine freigegebenen Geräte gefunden.</div>';
+  if (!v){
+    h = '<div class="haupt">' + Object.entries(ANSICHTEN).map(([k,a]) =>
+      `<button class="ampel ${bw[k].farbe}" onclick="location.hash='${k}'">
+        <span class="a-icon">${a.icon}</span>
+        <span><div class="a-titel">${a.titel}</div><div class="a-text">${esc(bw[k].text)}</div></span>
+        <span class="a-pfeil">›</span></button>`).join('') + '</div>';
+  } else {
+    h = `<button class="zurueck" onclick="history.length>1?history.back():(location.hash='')">‹ Übersicht</button>`;
+    h += `<div class="ampel ${bw[v].farbe}" style="cursor:default;margin-bottom:14px"><span class="a-icon">${ANSICHTEN[v].icon}</span>
+          <span><div class="a-titel">${ANSICHTEN[v].titel}</div><div class="a-text">${esc(bw[v].text)}</div></span></div>`;
+    if (v==='heizung'){
+      for (const [g, l] of nachGeschoss(heiz)) h += `<div class="abschnitt"><h2>${esc(g)}</h2><div class="raster">${l.map(kachelHeizung).join('')}</div></div>`;
+      h += `<div class="regelhinweis">Ampel: grün, wenn mehr als die Hälfte der Thermostate höchstens ${HZ_GRUEN} % vom Soll abweicht; gelb bis ${HZ_GELB} %; rot darüber oder bei mehr als ${HZ_MAX_OFFLINE} nicht erreichbaren Thermostaten.</div>`;
+    } else if (v==='sicherheit'){
+      if (tuer.length) h += `<div class="abschnitt"><h2>Türen &amp; Schloss</h2><div class="raster">${tuer.map(kachelTuer).join('')}</div></div>`;
+      for (const [g, l] of nachGeschoss(rauch)) h += `<div class="abschnitt"><h2>Rauchmelder · ${esc(g)}</h2><div class="raster">${l.map(kachelRauch).join('')}</div></div>`;
+      h += `<div class="regelhinweis">Ampel: rot bei Alarm, nicht erreichbarem Rauchmelder oder Batterie unter ${BAT_ROT} %; gelb bei Batterie ${BAT_ROT}–${BAT_GELB} %.</div>`;
+    } else if (v==='muell'){
+      h += '<div class="raster">';
+      h += M.texte.map(t=>`<div class="kachel breit"><div class="name">${esc(t.name)}</div><div class="hinweis">${esc(t.text)}</div></div>`).join('');
+      h += M.tonnen.map(t=>`<div class="kachel k-${farbeTonne(t)}"><div class="name">${esc(t.name)}</div>
+        <div class="wert" style="font-size:19px">${t.tage!=null ? tageText(t.tage) : esc(t.datum||'–')}</div>
+        ${t.tage!=null && t.datum ? `<div class="neben">${esc(t.datum)}</div>` : ''}</div>`).join('');
+      h += '</div>';
+    }
+  }
   document.getElementById('inhalt').innerHTML = h;
-
   document.querySelectorAll('.regler button').forEach(b => b.onclick = () => stelle(b.dataset.id, Number(b.dataset.t)));
 }
 
