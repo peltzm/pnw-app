@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#7b3f1e">
+<title>Nordstern Haus · Praxis NeueWege</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⭐</text></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Kodchasan:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://alcdn.msauth.net/browser/2.38.0/js/msal-browser.min.js"></script>
+<style>
+:root {
+  --bg:#f7f6f2; --surface:#ffffff; --border:#e2dfd8; --border-strong:#c8c4bc;
+  --text:#1a1916; --text-muted:#6b6860; --text-hint:#a09e99;
+  --accent:#7b3f1e; --accent-light:#f5ede7; --accent-mid:#c47848;
+  --ok:#2e7d32; --ok-bg:#eef7ee; --warn:#b45309; --warn-bg:#fef7ec;
+  --error:#9b1c1c; --error-bg:#fef2f2;
+  --blue:#1565c0; --blue-bg:#eef4fb;
+  --radius:8px; --radius-lg:12px; --hdr-h:56px;
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{min-height:100dvh}
+body{font-family:'Kodchasan','Segoe UI',-apple-system,BlinkMacSystemFont,sans-serif;background:var(--bg);color:var(--text);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
+
+.header{background:var(--surface);border-bottom:1px solid var(--border);padding:0 14px;display:flex;align-items:center;justify-content:space-between;height:var(--hdr-h);position:sticky;top:0;z-index:100}
+.header-brand{display:flex;align-items:center;gap:10px;cursor:pointer}
+.header-brand img{height:28px;width:auto}
+.header-brand span{font-size:14px;font-weight:600}
+.header-right{display:flex;align-items:center;gap:8px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:8px 16px;border-radius:var(--radius);font-size:13px;font-weight:500;cursor:pointer;border:none;font-family:inherit;min-height:38px}
+.btn-primary{background:var(--accent);color:#fff}
+.btn-ghost{background:transparent;color:var(--text-muted);border:1px solid var(--border)}
+.btn-sm{padding:5px 12px;min-height:32px;font-size:12px}
+
+.wrap{max-width:860px;margin:0 auto;padding:14px 12px 60px}
+.msg{border-radius:var(--radius);padding:10px 14px;font-size:13px;margin:10px 0;display:none}
+.msg.zeigen{display:block}
+.msg.info{background:var(--blue-bg);color:var(--blue)}
+.msg.fehler{background:var(--error-bg);color:var(--error)}
+.msg.ok{background:var(--ok-bg);color:var(--ok)}
+.spinner{display:inline-block;width:13px;height:13px;border:2px solid rgba(0,0,0,.15);border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite;vertical-align:-2px;margin-right:6px}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+.statusleiste{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:var(--text-muted);margin-bottom:10px}
+.alarm{background:var(--error-bg);color:var(--error);border:1px solid var(--error);border-radius:var(--radius-lg);padding:12px 14px;margin-bottom:12px;font-weight:600}
+.alarm.warn{background:var(--warn-bg);color:var(--warn);border-color:var(--warn)}
+
+.abschnitt{margin-bottom:18px}
+.abschnitt h2{font-size:13px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px;margin:0 2px 8px}
+.bereich{font-size:12px;font-weight:600;color:var(--accent);margin:10px 2px 6px}
+.raster{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.kachel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:10px 12px;min-height:84px;display:flex;flex-direction:column;justify-content:space-between}
+.kachel .name{font-size:12.5px;font-weight:600;line-height:1.3}
+.kachel .wert{font-size:26px;font-weight:700;line-height:1.1;margin-top:4px;font-variant-numeric:tabular-nums}
+.kachel .wert small{font-size:13px;font-weight:500;color:var(--text-muted)}
+.kachel .neben{font-size:11.5px;color:var(--text-muted);margin-top:2px}
+.kachel.heizt{border-color:var(--accent-mid);background:var(--accent-light)}
+.kachel.gut{border-left:4px solid var(--ok)}
+.kachel.schlecht{border-left:4px solid var(--error);background:var(--error-bg)}
+.kachel.achtung{border-left:4px solid var(--warn);background:var(--warn-bg)}
+.kachel.unklar{opacity:.6}
+.regler{display:flex;align-items:center;gap:6px;margin-top:6px}
+.regler button{width:34px;height:34px;border-radius:50%;border:1px solid var(--border-strong);background:var(--surface);font-size:18px;font-family:inherit;cursor:pointer;color:var(--text)}
+.regler button:disabled{opacity:.4}
+.regler span{font-size:13px;font-weight:600;min-width:52px;text-align:center}
+.leer{color:var(--text-muted);font-size:13px;padding:6px 2px}
+
+.gate{max-width:420px;margin:70px auto;text-align:center;padding:0 16px}
+.gate .g-icon{font-size:44px;margin-bottom:10px}
+.gate h1{font-size:19px;margin-bottom:6px}
+.gate p{font-size:13px;color:var(--text-muted);margin-bottom:18px}
+.page-footer{text-align:center;font-size:11px;color:var(--text-hint);margin-top:28px}
+.page-footer a{color:var(--text-muted)}
+</style>
+</head>
+<body>
+
+<header class="header">
+  <div class="header-brand" onclick="location.href='https://apps.praxisneuewege.de/apps.html'">
+    <img src="https://apps.praxisneuewege.de/assets/pnw-logo.png" alt="PNW" onerror="this.style.display='none'">
+    <span>Nordstern Haus</span>
+  </div>
+  <div class="header-right">
+    <button class="btn btn-ghost btn-sm" id="btnLogout" style="display:none">Abmelden</button>
+  </div>
+</header>
+
+<div class="gate" id="gate">
+  <div class="g-icon">⭐</div>
+  <h1>Nordstern Haus</h1>
+  <p>Heizung, Rauchmelder, Türen und Müll der Wohngruppe Nordstern auf einen Blick – von überall, ohne VPN.</p>
+  <button class="btn btn-primary" id="btnLogin">Mit Microsoft anmelden</button>
+  <div class="msg fehler" id="gateMsg"></div>
+</div>
+
+<div class="wrap" id="app" style="display:none">
+  <div class="statusleiste">
+    <span id="stand">–</span>
+    <button class="btn btn-ghost btn-sm" id="btnNeu">↻ Aktualisieren</button>
+  </div>
+  <div class="msg" id="runMsg"></div>
+  <div id="alarme"></div>
+  <div id="inhalt"></div>
+  <div class="page-footer">
+    Praxis NeueWege GmbH · Nordstern Haus <span id="versionBadge"></span> ·
+    <a href="https://apps.praxisneuewege.de/apps.html">Alle Apps</a>
+  </div>
+</div>
+
+<script>
+/* ═══════════════════════════════════════════════════════════
+ * KONFIGURATION
+ * Daten kommen ausschließlich über den Worker (/api/nordstern), der
+ * Home Assistant per Workers VPC und Cloudflare Tunnel erreicht.
+ * Zugriff: Entra-Gruppe PNW-App-Nordstern (Prüfung im Worker).
+ * ═══════════════════════════════════════════════════════════ */
+const CFG = {
+  clientId: 'f7e00950-2421-43b5-b48a-447bf8e7d4b3',
+  tenantId: '1ac059d9-8d39-43ab-a8db-bd9197bde0f4',
+  redirectUri: 'https://apps.praxisneuewege.de/nordstern.html',
+  workerUrl: 'https://pnw-kilanka-proxy.markus-3c8.workers.dev'
+};
+const SCOPES = ['User.Read'];
+const AUTO_AKTUALISIEREN_SEK = 60;
+const APP_VERSION = 'v0000000'; // auto-updated on deploy
+document.getElementById('versionBadge').textContent = APP_VERSION;
+
+/* ── MSAL (defensiv, Mobilfunk-Muster) ─────────────────────── */
+let msalInstance = null, currentAccount = null;
+function initMsal(){
+  if (msalInstance) return true;
+  if (typeof msal === 'undefined'){
+    zeige('gateMsg', 'MSAL-Bibliothek konnte nicht geladen werden – bitte Seite neu laden.', 'fehler');
+    return false;
+  }
+  msalInstance = new msal.PublicClientApplication({
+    auth:{ clientId:CFG.clientId, authority:'https://login.microsoftonline.com/'+CFG.tenantId, redirectUri:CFG.redirectUri },
+    cache:{ cacheLocation:'localStorage' }
+  });
+  return true;
+}
+async function login(){
+  try{
+    if (!initMsal()) return;
+    const res = await msalInstance.loginPopup({scopes:SCOPES});
+    currentAccount = res.account;
+    msalInstance.setActiveAccount(currentAccount);
+    nachLogin();
+  }catch(e){ zeige('gateMsg', 'Anmeldung fehlgeschlagen: '+esc(e.message||e), 'fehler'); }
+}
+function nachLogin(){
+  document.getElementById('gate').style.display='none';
+  document.getElementById('app').style.display='block';
+  const lo = document.getElementById('btnLogout');
+  lo.style.display='inline-flex';
+  lo.onclick = () => msalInstance.logoutPopup({account:currentAccount}).then(()=>location.reload());
+  laden(false);
+  setInterval(()=>{ if (!document.hidden) laden(false, true); }, AUTO_AKTUALISIEREN_SEK*1000);
+  document.addEventListener('visibilitychange', ()=>{ if (!document.hidden) laden(false, true); });
+}
+function tokenAblauf(jwt){
+  try{ return JSON.parse(atob(jwt.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).exp*1000; }catch(e){ return 0; }
+}
+async function tokens(){
+  const req = {scopes:SCOPES, account:currentAccount};
+  let r = await msalInstance.acquireTokenSilent(req).catch(async ()=>msalInstance.acquireTokenPopup(req));
+  if (tokenAblauf(r.idToken) < Date.now()+60000) r = await msalInstance.acquireTokenSilent({...req, forceRefresh:true});
+  return { id:r.idToken, graph:r.accessToken };
+}
+async function worker(pfad, opt){
+  const t = await tokens();
+  const res = await fetch(CFG.workerUrl + pfad, {
+    ...(opt||{}),
+    headers:{ Authorization:'Bearer '+t.id, 'X-Graph-Token':t.graph, ...(opt && opt.body ? {'Content-Type':'application/json'} : {}) }
+  });
+  let d = null;
+  try{ d = await res.json(); }catch(e){}
+  if (!res.ok) throw new Error((d && d.error) || ('HTTP '+res.status));
+  return d;
+}
+
+/* ── Helfer (deutsches Format) ─────────────────────────────── */
+function zeige(id, text, art){ const el=document.getElementById(id); el.className='msg zeigen '+(art||'info'); el.innerHTML=text; }
+function verstecke(id){ document.getElementById(id).className='msg'; }
+function esc(s){ const d=document.createElement('div'); d.textContent=String(s==null?'':s); return d.innerHTML; }
+function grad(n){ return (n==null||!isFinite(n)) ? '–' : n.toLocaleString('de-DE',{minimumFractionDigits:1, maximumFractionDigits:1}); }
+function zeitDe(iso){ const d=new Date(iso); return isNaN(d)?'':d.toLocaleDateString('de-DE',{day:'2-digit',month:'2-digit',year:'numeric'})+' '+d.toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'}); }
+function seit(iso){
+  const d=new Date(iso); if (isNaN(d)) return '';
+  const min=Math.round((Date.now()-d)/60000);
+  if (min<1) return 'gerade eben'; if (min<60) return 'seit '+min+' Min.';
+  const h=Math.round(min/60); if (h<48) return 'seit '+h+' Std.';
+  return 'seit '+d.toLocaleDateString('de-DE',{day:'2-digit',month:'2-digit',year:'numeric'});
+}
+const UNKLAR = ['unavailable','unknown'];
+
+/* ── Laden & Zeichnen ──────────────────────────────────────── */
+let DATEN = null, laeuft = false;
+async function laden(neu, still){
+  if (laeuft) return; laeuft = true;
+  if (!still) zeige('runMsg', '<span class="spinner"></span>Daten werden aus dem Nordstern geladen …', 'info');
+  try{
+    DATEN = await worker('/api/nordstern' + (neu ? '?neu=1' : ''));
+    verstecke('runMsg');
+    zeichne();
+  }catch(e){
+    zeige('runMsg', esc(e.message), 'fehler');
+  }finally{ laeuft = false; }
+}
+
+function gruppiere(liste){
+  const m = new Map();
+  for (const e of liste){ const b = e.bereich || 'Ohne Bereich'; if (!m.has(b)) m.set(b, []); m.get(b).push(e); }
+  return [...m.entries()].sort((a,b)=> a[0]==='Ohne Bereich' ? 1 : b[0]==='Ohne Bereich' ? -1 : a[0].localeCompare(b[0],'de'));
+}
+
+function kachelHeizung(e){
+  const unklar = UNKLAR.includes(e.zustand);
+  const heizt = e.aktion === 'heating';
+  let regler = '';
+  if (DATEN.schalten && !unklar){
+    const s = e.soll ?? DATEN.grenzen.min;
+    regler = `<div class="regler">
+      <button data-id="${esc(e.id)}" data-t="${s-0.5}" ${s-0.5<DATEN.grenzen.min?'disabled':''} aria-label="kälter">−</button>
+      <span>${grad(s)} °C</span>
+      <button data-id="${esc(e.id)}" data-t="${s+0.5}" ${s+0.5>DATEN.grenzen.max?'disabled':''} aria-label="wärmer">+</button></div>`;
+  }
+  return `<div class="kachel ${heizt?'heizt':''} ${unklar?'unklar':''}">
+    <div class="name">${esc(e.name)}</div>
+    <div class="wert">${grad(e.ist)}<small> °C</small></div>
+    <div class="neben">${unklar ? 'nicht erreichbar' : 'Soll '+grad(e.soll)+' °C'+(heizt?' · heizt':'')}</div>
+    ${regler}
+  </div>`;
+}
+function kachelRauch(e){
+  const unklar = UNKLAR.includes(e.zustand), alarm = e.zustand === 'on';
+  return `<div class="kachel ${unklar?'achtung':alarm?'schlecht':'gut'}">
+    <div class="name">${esc(e.name)}</div>
+    <div class="wert" style="font-size:17px">${unklar?'Keine Verbindung':alarm?'🔥 ALARM':'OK'}</div>
+    <div class="neben">${esc(seit(e.geaendert))}</div></div>`;
+}
+function kachelTuer(e){
+  const unklar = UNKLAR.includes(e.zustand);
+  let text, art;
+  if (e.id.startsWith('lock.')){
+    const t = {locked:'Abgeschlossen', unlocked:'Nicht abgeschlossen', locking:'Schließt …', unlocking:'Öffnet …', jammed:'Blockiert', open:'Offen'};
+    text = t[e.zustand] || e.zustand; art = e.zustand==='locked' ? 'gut' : 'achtung';
+  } else {
+    text = e.zustand==='on' ? 'Offen' : 'Geschlossen'; art = e.zustand==='on' ? 'achtung' : 'gut';
+  }
+  if (unklar){ text='Keine Verbindung'; art='unklar'; }
+  return `<div class="kachel ${art}"><div class="name">${esc(e.name)}</div>
+    <div class="wert" style="font-size:17px">${esc(text)}</div><div class="neben">${esc(seit(e.geaendert))}</div></div>`;
+}
+function kachelMuell(e){
+  let wert = e.zustand;
+  const n = Number(wert);
+  if (/^\d+$/.test(String(wert))) wert = n===0 ? 'Heute' : n===1 ? 'Morgen' : 'in '+n+' Tagen';
+  else if (/^\d{4}-\d{2}-\d{2}/.test(String(wert))) wert = wert.slice(8,10)+'.'+wert.slice(5,7)+'.'+wert.slice(0,4);
+  const bald = (/^\d+$/.test(String(e.zustand)) && n<=1);
+  return `<div class="kachel ${bald?'achtung':''}"><div class="name">${esc(e.name)}</div>
+    <div class="wert" style="font-size:17px">${esc(wert)}${e.einheit && !/^\d+$/.test(String(e.zustand))?'':''}</div>
+    ${e.termin?`<div class="neben">${esc(zeitDe(e.termin).slice(0,10))}</div>`:''}</div>`;
+}
+
+function abschnitt(titel, liste, fn, nachBereich){
+  if (!liste.length) return '';
+  let h = `<div class="abschnitt"><h2>${titel}</h2>`;
+  if (nachBereich){
+    for (const [b, l] of gruppiere(liste)) h += `<div class="bereich">${esc(b)}</div><div class="raster">${l.map(fn).join('')}</div>`;
+  } else h += `<div class="raster">${liste.map(fn).join('')}</div>`;
+  return h + '</div>';
+}
+
+function zeichne(){
+  const L = DATEN.entitaeten || [];
+  const nach = k => L.filter(e=>e.kategorie===k).sort((a,b)=>a.name.localeCompare(b.name,'de'));
+  const rauch = nach('rauch'), tuer = nach('tuer'), heiz = nach('heizung'), muell = nach('muell');
+  document.getElementById('stand').textContent = 'Stand ' + zeitDe(DATEN.stand);
+
+  const alarme = [];
+  rauch.filter(e=>e.zustand==='on').forEach(e=>alarme.push(`<div class="alarm">🔥 Rauchmelder-Alarm: ${esc(e.name)}</div>`));
+  const offline = rauch.filter(e=>UNKLAR.includes(e.zustand)).length;
+  if (offline) alarme.push(`<div class="alarm warn">⚠ ${offline} Rauchmelder ohne Verbindung</div>`);
+  document.getElementById('alarme').innerHTML = alarme.join('');
+
+  let h = '';
+  h += abschnitt('Müll', muell, kachelMuell, false);
+  h += abschnitt('Türen &amp; Schloss', tuer, kachelTuer, false);
+  h += abschnitt('Heizung', heiz, kachelHeizung, true);
+  h += abschnitt('Rauchmelder', rauch, kachelRauch, true);
+  if (!h) h = '<div class="leer">Keine freigegebenen Geräte gefunden.</div>';
+  document.getElementById('inhalt').innerHTML = h;
+
+  document.querySelectorAll('.regler button').forEach(b => b.onclick = () => stelle(b.dataset.id, Number(b.dataset.t)));
+}
+
+async function stelle(id, t){
+  document.querySelectorAll('.regler button').forEach(b=>b.disabled=true);
+  try{
+    await worker('/api/nordstern/aktion', {method:'POST', body:JSON.stringify({entity_id:id, temperatur:t})});
+    zeige('runMsg', 'Solltemperatur auf '+grad(t)+' °C gesetzt.', 'ok');
+    setTimeout(()=>laden(true, true), 1500);
+  }catch(e){ zeige('runMsg', esc(e.message), 'fehler'); zeichne(); }
+}
+
+/* ── Start ─────────────────────────────────────────────────── */
+document.getElementById('btnLogin').onclick = login;
+document.getElementById('btnNeu').onclick = () => laden(true);
+if (initMsal()){
+  const accts = msalInstance.getAllAccounts();
+  if (accts.length){ currentAccount = accts[0]; msalInstance.setActiveAccount(currentAccount); nachLogin(); }
+}
+</script>
+</body>
+</html>

@@ -14,3 +14,12 @@ kv_namespaces = [
 # Cron: Lernapp – fertige Batch-Aufträge bei Anthropic abholen (UTC)
 [triggers]
 crons = ["*/30 * * * *"]
+
+# Workers VPC: Home Assistant im Nordstern über den Cloudflare Tunnel „nordstern-ha“
+# (cloudflared-Container auf dem DietPi, VPC-Service „nordstern-ha“ → 127.0.0.1:8123).
+# Secret HA_TOKEN (Long-Lived-Token des HA-Benutzers „pnw-worker“) in Cloudflare unter
+# Settings → Variables and Secrets.
+[[vpc_services]]
+binding = "HA_NORDSTERN"
+service_id = "01a22120-f3a8-7943-9e0d-58dbe3208c91"
+remote = true

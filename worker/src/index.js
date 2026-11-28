@@ -100,7 +100,7 @@ const ALLOWED_ORIGINS = [
 const CACHE_TTL_MIN = 10;
 
 // Bei jeder Worker-Änderung hochzählen — /api/health zeigt damit, ob der Deploy angekommen ist
-const WORKER_VERSION = "2026-10-25.1 (op-mailversand)";
+const WORKER_VERSION = "2026-11-28.1 (nordstern-ha)";
 // OP-Abgleich: Rechnungen mit Datum vor diesem Stichtag gelten als Altbestand
 const OP_STICHTAG = "2026-01-01";
 
@@ -3157,6 +3157,7 @@ const ENDPUNKT_GRUPPEN = {
   "unterschriften":     ["PNW-App-Unterschriften"],
   "rueckmeldung":       ["PNW-App-Rueckmeldung"],
   "lernapp":            ["PNW-App-Lernapp"],
+  "nordstern":          ["PNW-App-Nordstern"],
 };
 
 let gruppenCache = new Map(); // upn → { namen:Set, fetchedAt }
@@ -3758,6 +3759,141 @@ async function lernappBewerten(env, body) {
   return { ok: true, punkte: laZahl(erg.punkte, 0, 3), feedback: laText(erg.feedback, 1500).trim() };
 }
 
+
+// ═══════════════════════════════════════════════════════════════
+// Nordstern Haus (nordstern.html) — Home Assistant im Nordstern
+//
+//   GET  /api/nordstern          Zustand der freigegebenen Entitäten
+//   POST /api/nordstern/aktion   { entity_id, temperatur }  (nur wenn
+//                                NORDSTERN_SCHALTEN = true, nur Thermostate)
+//
+// Weg: Worker → Workers-VPC-Binding HA_NORDSTERN (VPC-Service „nordstern-ha“,
+// service_id 01a22120-…) → Cloudflare Tunnel „nordstern-ha“ (cloudflared-
+// Container auf dem DietPi im Nordstern) → http://127.0.0.1:8123.
+// Kein öffentlicher Hostname, keine Portfreigabe in der Fritzbox.
+//
+// Der HA-Token (Long-Lived, eigener HA-Benutzer) liegt NUR als Worker-Secret
+// HA_TOKEN. Der Browser sieht HA nie direkt: nur die hier freigegebenen
+// Entitäten und Felder verlassen den Worker.
+// ═══════════════════════════════════════════════════════════════
+const HA_BASIS = "http://127.0.0.1:8123";
+const NORDSTERN_CACHE_SEK = 20;
+// Schalten ist bewusst aus, bis Markus entscheidet, was das Team bedienen darf.
+const NORDSTERN_SCHALTEN = false;
+const NORDSTERN_TEMP_MIN = 16;
+const NORDSTERN_TEMP_MAX = 22;
+
+// Freigabe: welche Entitäten die App überhaupt sieht
+const NORDSTERN_BINAERE_KLASSEN = new Set(["smoke", "door", "window", "opening", "moisture", "lock"]);
+const NORDSTERN_MUELL = /m(ue|ü)ll|abfall|tonne|papier|gelb|bio|restm/i;
+// Entitäten, die nie ausgeliefert werden (Teilstring der entity_id)
+const NORDSTERN_SPERRE = [];
+
+let nordsternCache = { am: 0, daten: null };
+
+function nordsternKategorie(s) {
+  const id = s.entity_id;
+  const dom = id.split(".")[0];
+  const a = s.attributes || {};
+  if (NORDSTERN_SPERRE.some((x) => id.includes(x))) return null;
+  if (dom === "climate") return "heizung";
+  if (dom === "lock") return "tuer";
+  if (dom === "binary_sensor") {
+    if (a.device_class === "smoke") return "rauch";
+    if (NORDSTERN_BINAERE_KLASSEN.has(a.device_class)) return "tuer";
+    return null;
+  }
+  if (dom === "sensor" || dom === "calendar") {
+    if (NORDSTERN_MUELL.test(id) || NORDSTERN_MUELL.test(String(a.friendly_name || ""))) return "muell";
+  }
+  return null;
+}
+
+async function haAnfrage(env, pfad, opt) {
+  if (!env.HA_NORDSTERN) throw Object.assign(new Error("VPC-Binding HA_NORDSTERN fehlt (wrangler.toml)"), { status: 503 });
+  if (!env.HA_TOKEN) throw Object.assign(new Error("Worker-Secret HA_TOKEN ist nicht hinterlegt"), { status: 503 });
+  let r;
+  try {
+    r = await env.HA_NORDSTERN.fetch(HA_BASIS + pfad, {
+      ...(opt || {}),
+      headers: { Authorization: `Bearer ${env.HA_TOKEN}`, "Content-Type": "application/json" },
+    });
+  } catch (e) {
+    throw Object.assign(new Error(`Home Assistant nicht erreichbar (Tunnel/DietPi prüfen): ${e.message}`), { status: 502 });
+  }
+  if (r.status === 401) throw Object.assign(new Error("Home Assistant lehnt den Token ab (HA_TOKEN prüfen)"), { status: 502 });
+  if (!r.ok) {
+    const t = await r.text().catch(() => "");
+    throw Object.assign(new Error(`Home Assistant ${r.status}: ${t.slice(0, 200)}`), { status: 502 });
+  }
+  return r;
+}
+
+async function buildNordstern(env, neu) {
+  if (!neu && nordsternCache.daten && Date.now() - nordsternCache.am < NORDSTERN_CACHE_SEK * 1000) return nordsternCache.daten;
+  const states = await (await haAnfrage(env, "/api/states")).json();
+  const liste = [];
+  for (const s of states) {
+    const kat = nordsternKategorie(s);
+    if (!kat) continue;
+    const a = s.attributes || {};
+    const e = {
+      id: s.entity_id,
+      name: a.friendly_name || s.entity_id,
+      kategorie: kat,
+      zustand: s.state,
+      geaendert: s.last_changed || null,
+      bereich: "",
+    };
+    if (kat === "heizung") {
+      e.ist = typeof a.current_temperature === "number" ? a.current_temperature : null;
+      e.soll = typeof a.temperature === "number" ? a.temperature : null;
+      e.aktion = a.hvac_action || null;
+      e.modus = a.preset_mode || null;
+      e.feuchte = typeof a.current_humidity === "number" ? a.current_humidity : null;
+    } else if (kat === "rauch" || kat === "tuer") {
+      e.klasse = a.device_class || (s.entity_id.startsWith("lock.") ? "lock" : null);
+    } else if (kat === "muell") {
+      e.einheit = a.unit_of_measurement || null;
+      e.termin = a.next_date || a.start_time || a.date || null;
+    }
+    liste.push(e);
+  }
+  // Bereiche (HA-Areas) über die Template-API — fail-soft
+  if (liste.length) {
+    try {
+      const ids = JSON.stringify(liste.map((e) => e.id));
+      // Ausgabe als JSON-Objekt { entity_id: "Bereich" }; die äußeren Klammern als
+      // Ausdruck, damit Jinja „{{%“ nicht als Ausdrucksbeginn liest
+      const tpl = "{{ '{' }}{%- for i in " + ids + " -%}{{ i | tojson }}:{{ (area_name(i) or '') | tojson }}{{ ',' if not loop.last }}{%- endfor -%}{{ '}' }}";
+      const r = await haAnfrage(env, "/api/template", { method: "POST", body: JSON.stringify({ template: tpl }) });
+      const bereiche = JSON.parse(await r.text());
+      for (const e of liste) e.bereich = bereiche[e.id] || "";
+    } catch (err) {
+      console.warn(`[nordstern] Bereiche nicht ladbar: ${err.message}`);
+    }
+  }
+  const daten = { stand: new Date().toISOString(), schalten: NORDSTERN_SCHALTEN, grenzen: { min: NORDSTERN_TEMP_MIN, max: NORDSTERN_TEMP_MAX }, entitaeten: liste };
+  nordsternCache = { am: Date.now(), daten };
+  return daten;
+}
+
+async function nordsternAktion(env, body, caller) {
+  if (!NORDSTERN_SCHALTEN) return { ok: false, status: 403, error: "Schalten ist in dieser App derzeit nicht freigegeben" };
+  const id = String(body.entity_id || "");
+  if (!/^climate\.[a-z0-9_]+$/.test(id)) return { ok: false, status: 400, error: "Nur Thermostate dürfen verstellt werden" };
+  const t = Number(body.temperatur);
+  if (!isFinite(t) || t < NORDSTERN_TEMP_MIN || t > NORDSTERN_TEMP_MAX) {
+    return { ok: false, status: 400, error: `Temperatur nur zwischen ${NORDSTERN_TEMP_MIN} und ${NORDSTERN_TEMP_MAX} °C` };
+  }
+  const daten = await buildNordstern(env, false);
+  if (!daten.entitaeten.some((e) => e.id === id)) return { ok: false, status: 404, error: "Thermostat nicht freigegeben" };
+  await haAnfrage(env, "/api/services/climate/set_temperature", { method: "POST", body: JSON.stringify({ entity_id: id, temperature: Math.round(t * 2) / 2 }) });
+  console.log(`[nordstern] ${caller}: ${id} → ${t} °C`);
+  nordsternCache = { am: 0, daten: null };
+  return { ok: true };
+}
+
 export default {
   // Cron-Trigger (wrangler.toml [triggers]): fertige Lernapp-Batches abholen
   async scheduled(event, env, ctx) {
@@ -3985,6 +4121,34 @@ export default {
         return json(await buildFuhrparkKm(env, url.searchParams.get("neu") === "1"), 200, origin);
       } catch (e) {
         return json({ error: "km-Stände aus Kilanka nicht ladbar: " + e.message }, 502, origin);
+      }
+    }
+
+    // ── Nordstern Haus: Home Assistant über Workers VPC ─────────────
+    if (url.pathname === "/api/nordstern" && request.method === "GET") {
+      const auth = await validateEntraToken(request.headers.get("Authorization"));
+      if (!auth.ok) return json({ error: auth.error }, 401, origin);
+      const caller = (auth.upn || "").trim().toLowerCase();
+      if (!caller.endsWith(`@${MAIL_DOMAIN}`)) return json({ error: "Konto gehört nicht zur Organisation" }, 403, origin);
+      { const gate = await endpunktGate(request, caller, "nordstern", origin); if (gate) return gate; }
+      try {
+        return json(await buildNordstern(env, url.searchParams.get("neu") === "1"), 200, origin);
+      } catch (e) {
+        return json({ error: e.message }, e.status || 502, origin);
+      }
+    }
+    if (url.pathname === "/api/nordstern/aktion" && request.method === "POST") {
+      const auth = await validateEntraToken(request.headers.get("Authorization"));
+      if (!auth.ok) return json({ error: auth.error }, 401, origin);
+      const caller = (auth.upn || "").trim().toLowerCase();
+      if (!caller.endsWith(`@${MAIL_DOMAIN}`)) return json({ error: "Konto gehört nicht zur Organisation" }, 403, origin);
+      { const gate = await endpunktGate(request, caller, "nordstern", origin); if (gate) return gate; }
+      try {
+        const body = await request.json().catch(() => ({}));
+        const r = await nordsternAktion(env, body, caller);
+        return json(r.ok ? { ok: true } : { error: r.error }, r.ok ? 200 : r.status, origin);
+      } catch (e) {
+        return json({ error: e.message }, e.status || 502, origin);
       }
     }
 
