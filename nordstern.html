@@ -102,6 +102,20 @@ body{font-family:'Kodchasan','Segoe UI',-apple-system,BlinkMacSystemFont,sans-se
 .badge.b-gruen{background:var(--ok-bg);color:var(--ok);border-color:var(--ok)}
 .badge.b-gelb{background:#fff8e1;color:#8a6d00;border-color:#d4a017}
 .badge.b-rot{background:var(--error-bg);color:var(--error);border-color:var(--error)}
+.raster.eins{grid-template-columns:1fr}
+.kachel.th{padding:10px 12px}
+.th-zeile{display:flex;gap:12px;align-items:center}
+.th-sym{background:none;border:none;padding:0;cursor:pointer;flex-shrink:0}
+.th-text{flex:1;min-width:0}
+.th-ist{font-size:26px;font-weight:700;line-height:1.15}
+.st{display:flex;align-items:center;gap:10px;margin-top:8px}
+.st button{width:40px;height:40px;border-radius:50%;border:1px solid var(--border-strong);background:var(--surface);font-size:20px;font-family:inherit;color:var(--text);cursor:pointer}
+.st button:disabled{opacity:.35}
+.st-wert{font-size:16px;font-weight:600;min-width:70px;text-align:center}
+.st-wert.wartet{color:var(--blue)}
+.verlauf{margin-top:10px;border-top:1px solid var(--border);padding-top:8px;font-size:12px;color:var(--text-muted)}
+.verlauf.fehler{color:var(--error)}
+.legende{font-size:11.5px;margin-top:2px}
 details.geschoss{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);margin-bottom:10px;padding:0 12px}
 details.geschoss summary{list-style:none;cursor:pointer;padding:14px 2px;font-size:15px;font-weight:700;display:flex;align-items:center}
 details.geschoss summary::-webkit-details-marker{display:none}
@@ -267,6 +281,10 @@ function schoenerName(name, kategorie){
 /* ── Laden & Zeichnen ──────────────────────────────────────── */
 let DATEN = null, laeuft = false;
 let TONNE_AUSWAHL = null;   // angetippte Tonne im Müll-Menü
+const AENDERUNG = {};       // Solltemperatur, die gerade gestellt wird (noch nicht gesendet)
+const SENDE_TIMER = {};
+const VERLAUF = {};         // geladene 48-h-Verläufe je Thermostat
+let VERLAUF_OFFEN = null;
 /* aufgeklappte Geschosse – bleiben über Aktualisierungen und Besuche erhalten */
 let OFFEN = new Set();
 try{ OFFEN = new Set(JSON.parse(localStorage.getItem('nordstern-offen') || '[]')); }catch(e){}
@@ -384,24 +402,68 @@ function nachGeschoss(liste){
 }
 
 /* ── Kacheln Detailansichten ───────────────────────────────── */
+const FARBE_HEX = { gruen:'#2e7d32', gelb:'#d4a017', rot:'#9b1c1c', grau:'#a09e99' };
+/* Thermometer-Symbol: Füllstand = Ist (Skala 14–26 °C), Querstrich = Soll */
+function thermometerSvg(ist, soll, f){
+  const h = v => v==null ? 0 : Math.max(4, Math.min(80, (v-14)/12*80));
+  return `<svg width="40" height="110" viewBox="0 0 40 110" aria-hidden="true">
+    <rect x="13" y="6" width="14" height="82" rx="7" fill="none" stroke="#c8c4bc" stroke-width="1.5"/>
+    <rect x="16" y="${88-h(ist)}" width="8" height="${h(ist)}" rx="4" fill="${FARBE_HEX[f]}"/>
+    <circle cx="20" cy="96" r="11" fill="${FARBE_HEX[f]}"/>
+    ${soll!=null ? `<line x1="6" x2="34" y1="${88-h(soll)}" y2="${88-h(soll)}" stroke="#1a1916" stroke-width="2.5" stroke-linecap="round"/>` : ''}
+  </svg>`;
+}
+function uhrzeit(iso){ const d=new Date(iso); return isNaN(d) ? '' : d.toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'}); }
 function kachelHeizung(e){
   const unklar = UNKLAR.includes(e.zustand);
+  const soll = AENDERUNG[e.id] ?? e.soll;
+  const f = farbeThermostat({ ...e, soll });
   const heizt = e.aktion === 'heating';
-  const f = farbeThermostat(e);
+  const min = e.min ?? DATEN.grenzen.min, max = e.max ?? DATEN.grenzen.max;
+  const wartet = AENDERUNG[e.id] != null;
   let regler = '';
-  if (DATEN.schalten && !unklar){
-    const sv = e.soll ?? DATEN.grenzen.min;
-    regler = `<div class="regler">
-      <button data-id="${esc(e.id)}" data-t="${sv-0.5}" ${sv-0.5<DATEN.grenzen.min?'disabled':''} aria-label="kälter">−</button>
-      <span>${grad(sv)} °C</span>
-      <button data-id="${esc(e.id)}" data-t="${sv+0.5}" ${sv+0.5>DATEN.grenzen.max?'disabled':''} aria-label="wärmer">+</button></div>`;
+  if (DATEN.schalten && !unklar && soll != null){
+    regler = `<div class="st">
+      <button data-id="${esc(e.id)}" data-d="-0.5" ${soll-0.5<min?'disabled':''} aria-label="Kälter">−</button>
+      <span class="st-wert ${wartet?'wartet':''}">${grad(soll)} °C</span>
+      <button data-id="${esc(e.id)}" data-d="0.5" ${soll+0.5>max?'disabled':''} aria-label="Wärmer">+</button></div>`;
   }
-  return `<div class="kachel k-${f}">
-    <div class="name">${esc(e.name)}</div>
-    <div class="wert">${grad(e.ist)}<small> °C</small></div>
-    <div class="neben">${unklar ? 'nicht erreichbar' : 'Soll '+grad(e.soll)+' °C'+(heizt?' · heizt':'')}</div>
-    ${regler}
+  const info = unklar ? 'Nicht erreichbar'
+    : (e.manuellBis ? `Manuell bis ${uhrzeit(e.manuellBis)} Uhr` : (heizt ? 'Heizt gerade' : 'Strich = Soll'));
+  return `<div class="kachel th k-${f}">
+    <div class="th-zeile">
+      <button class="th-sym" data-verlauf="${esc(e.id)}" aria-label="Verlauf ${esc(e.name)}">${thermometerSvg(unklar?null:e.ist, soll, f)}</button>
+      <div class="th-text">
+        <div class="name">${esc(e.name)}</div>
+        <div class="th-ist" style="color:${FARBE_HEX[f]}">${unklar ? '–' : grad(e.ist)+' °C'}</div>
+        <div class="neben">${esc(info)}</div>
+        ${regler}
+      </div>
+    </div>
+    ${VERLAUF_OFFEN===e.id ? verlaufHtml(e) : ''}
   </div>`;
+}
+/* 48-h-Diagramm: Ist als Linie, Soll als gestrichelte Stufenlinie */
+function verlaufHtml(e){
+  const v = VERLAUF[e.id];
+  if (!v) return '<div class="verlauf"><span class="spinner"></span>Verlauf wird geladen …</div>';
+  if (v.fehler) return `<div class="verlauf fehler">${esc(v.fehler)}</div>`;
+  const P = v.punkte; if (!P.length) return '<div class="verlauf">Keine Verlaufsdaten.</div>';
+  const W=320, H=120, t0=Date.parse(v.von), t1=Date.parse(v.bis);
+  const werte = P.flatMap(p=>[p.ist,p.soll]).filter(x=>x!=null);
+  const lo = Math.floor(Math.min(...werte)-0.5), hi = Math.ceil(Math.max(...werte)+0.5);
+  const X = t => ((Date.parse(t)-t0)/(t1-t0)*W).toFixed(1), Y = x => (H-(x-lo)/(hi-lo)*H).toFixed(1);
+  const ist = P.filter(p=>p.ist!=null).map(p=>`${X(p.t)},${Y(p.ist)}`).join(' ');
+  let soll = '', letzt = null;
+  for (const p of P.filter(p=>p.soll!=null)){ if (letzt!=null) soll += ` ${X(p.t)},${Y(letzt)}`; soll += ` ${X(p.t)},${Y(p.soll)}`; letzt = p.soll; }
+  if (letzt!=null) soll += ` ${W},${Y(letzt)}`;
+  return `<div class="verlauf"><svg viewBox="-28 -6 ${W+34} ${H+26}" width="100%" role="img"><title>Verlauf der letzten 48 Stunden</title>
+    <line x1="0" x2="${W}" y1="${H}" y2="${H}" stroke="#e2dfd8"/><line x1="${W/2}" x2="${W/2}" y1="0" y2="${H}" stroke="#e2dfd8"/>
+    <polyline fill="none" stroke="#6b6860" stroke-width="1.5" stroke-dasharray="5 4" points="${soll.trim()}"/>
+    <polyline fill="none" stroke="#1565c0" stroke-width="2" points="${ist}"/>
+    <text x="-4" y="8" font-size="10" text-anchor="end" fill="#6b6860">${hi}°</text><text x="-4" y="${H}" font-size="10" text-anchor="end" fill="#6b6860">${lo}°</text>
+    <text x="0" y="${H+16}" font-size="10" fill="#6b6860">vor 48 h</text><text x="${W/2}" y="${H+16}" font-size="10" text-anchor="middle" fill="#6b6860">vor 24 h</text><text x="${W}" y="${H+16}" font-size="10" text-anchor="end" fill="#6b6860">jetzt</text>
+  </svg><div class="legende"><span style="color:#1565c0">━</span> Ist &nbsp; <span style="color:#6b6860">┅</span> Soll</div></div>`;
 }
 function batterieText(e){
   if (e.batterie != null) return `🔋 ${e.batterie.toLocaleString('de-DE',{maximumFractionDigits:0})} %`;
@@ -528,15 +590,21 @@ function zeichne(){
     if (v==='heizung'){
       for (const [g, l] of nachGeschoss(heiz)){
         let f = 'gruen'; l.forEach(e => { const x = farbeThermostat(e); f = schlimmer(f, x==='grau' ? 'gelb' : x); });
-        const imZiel = l.filter(e=>farbeThermostat(e)==='gruen').length;
         h += `<details class="geschoss" data-g="${esc(g)}" ${OFFEN.has(g)?'open':''}>
-          <summary><span class="punkt ${f}"></span>${esc(g)}<span class="g-info">${imZiel} von ${l.length} im Ziel</span></summary>
-          <div class="raster">${l.map(kachelHeizung).join('')}</div></details>`;
+          <summary><span class="punkt ${f}"></span>${esc(g)}</summary>
+          <div class="raster eins">${l.map(kachelHeizung).join('')}</div></details>`;
       }
+      h += `<div class="regelhinweis">Thermometer antippen für den Verlauf der letzten 48 Stunden. Mit − und + stellst du die Solltemperatur; nach ${DATEN.rueckspringMin||60} Minuten gilt wieder das Wochenprogramm.</div>`;
       h += `<div class="regelhinweis">Ampel: grün, wenn mehr als die Hälfte der Thermostate höchstens ${kDe(HZ_GRUEN)} K vom Soll abweicht; gelb bis ${kDe(HZ_GELB)} K; rot darüber oder bei mehr als ${HZ_MAX_OFFLINE} nicht erreichbaren Thermostaten.</div>`;
     } else if (v==='sicherheit'){
       if (tuer.length) h += `<div class="abschnitt"><h2>Haustür</h2><div class="raster">${tuer.map(e => kachelTuer(e) + kachelBatterie(e)).join('')}</div></div>`;
-      for (const [g, l] of nachGeschoss(rauch)) h += `<div class="abschnitt"><h2>Rauchmelder · ${esc(g)}</h2><div class="raster">${l.map(kachelRauch).join('')}</div></div>`;
+      for (const [g, l] of nachGeschoss(rauch)){
+        let f = 'gruen'; l.forEach(e => f = schlimmer(f, farbeRauch(e)));
+        const sortiert = [...l].sort((a,b)=>raumRauch(a).localeCompare(raumRauch(b),'de',{numeric:true}));
+        h += `<details class="geschoss" data-g="rauch:${esc(g)}" ${OFFEN.has('rauch:'+g)?'open':''}>
+          <summary><span class="punkt ${f}"></span>Rauchmelder · ${esc(g)}</summary>
+          <div class="raster">${sortiert.map(kachelRauch).join('')}</div></details>`;
+      }
       h += `<div class="regelhinweis">Ampel: rot bei Alarm, nicht erreichbarem Rauchmelder oder Batterie unter ${BAT_ROT} %; gelb bei Batterie ${BAT_ROT}–${BAT_GELB} %.</div>`;
     } else if (v==='muell'){
       const ms = muellStatus(M.alle);
@@ -556,20 +624,44 @@ function zeichne(){
     TONNE_AUSWAHL = TONNE_AUSWAHL === el.dataset.key ? null : el.dataset.key;
     zeichne();
   });
-  document.querySelectorAll('.regler button').forEach(b => b.onclick = () => stelle(b.dataset.id, Number(b.dataset.t)));
+  document.querySelectorAll('.st button[data-d]').forEach(b => b.onclick = () => aendere(b.dataset.id, Number(b.dataset.d)));
+  document.querySelectorAll('[data-verlauf]').forEach(b => b.onclick = () => verlaufUmschalten(b.dataset.verlauf));
   document.querySelectorAll('details.geschoss').forEach(d => d.addEventListener('toggle', () => {
     d.open ? OFFEN.add(d.dataset.g) : OFFEN.delete(d.dataset.g);
     try{ localStorage.setItem('nordstern-offen', JSON.stringify([...OFFEN])); }catch(e){}
   }));
 }
 
+function aendere(id, d){
+  const e = (DATEN.entitaeten||[]).find(x=>x.id===id); if (!e) return;
+  const min = e.min ?? DATEN.grenzen.min, max = e.max ?? DATEN.grenzen.max;
+  const neu = Math.min(max, Math.max(min, Math.round(((AENDERUNG[id] ?? e.soll) + d)*2)/2));
+  AENDERUNG[id] = neu;
+  zeichne();
+  clearTimeout(SENDE_TIMER[id]);
+  SENDE_TIMER[id] = setTimeout(()=>stelle(id, neu), 900);
+}
 async function stelle(id, t){
-  document.querySelectorAll('.regler button').forEach(b=>b.disabled=true);
   try{
     await worker('/api/nordstern/aktion', {method:'POST', body:JSON.stringify({entity_id:id, temperatur:t})});
-    zeige('runMsg', 'Solltemperatur auf '+grad(t)+' °C gesetzt.', 'ok');
-    setTimeout(()=>laden(true, true), 1500);
-  }catch(e){ zeige('runMsg', esc(e.message), 'fehler'); zeichne(); }
+    const e = (DATEN.entitaeten||[]).find(x=>x.id===id);
+    if (e){ e.soll = t; e.manuellBis = new Date(Date.now() + (DATEN.rueckspringMin||60)*60000).toISOString(); }
+    delete AENDERUNG[id];
+    zeige('runMsg', `${esc(e ? e.name : 'Thermostat')}: Soll ${grad(t)} °C gesetzt – springt nach ${DATEN.rueckspringMin||60} Min. aufs Programm zurück.`, 'ok');
+    zeichne();
+    setTimeout(()=>{ verstecke('runMsg'); laden(true, true); }, 4000);
+  }catch(err){ delete AENDERUNG[id]; zeige('runMsg', esc(err.message), 'fehler'); zeichne(); }
+}
+async function verlaufUmschalten(id){
+  VERLAUF_OFFEN = VERLAUF_OFFEN === id ? null : id;
+  zeichne();
+  if (!VERLAUF_OFFEN) return;
+  const alt = VERLAUF[id];
+  if (alt && !alt.fehler && Date.now()-alt.geladen < 5*60000) return;
+  delete VERLAUF[id]; zeichne();
+  try{ VERLAUF[id] = { ...(await worker('/api/nordstern/verlauf?stunden=48&id='+encodeURIComponent(id))), geladen: Date.now() }; }
+  catch(err){ VERLAUF[id] = { fehler: err.message }; }
+  zeichne();
 }
 
 /* ── Start ─────────────────────────────────────────────────── */

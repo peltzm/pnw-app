@@ -100,7 +100,7 @@ const ALLOWED_ORIGINS = [
 const CACHE_TTL_MIN = 10;
 
 // Bei jeder Worker-Änderung hochzählen — /api/health zeigt damit, ob der Deploy angekommen ist
-const WORKER_VERSION = "2026-11-28.6 (nordstern-rauch-raeume-komplett)";
+const WORKER_VERSION = "2026-11-28.7 (nordstern-schalten)";
 // OP-Abgleich: Rechnungen mit Datum vor diesem Stichtag gelten als Altbestand
 const OP_STICHTAG = "2026-01-01";
 
@@ -3779,9 +3779,15 @@ async function lernappBewerten(env, body) {
 const HA_BASIS = "http://127.0.0.1:8123";
 const NORDSTERN_CACHE_SEK = 20;
 // Schalten ist bewusst aus, bis Markus entscheidet, was das Team bedienen darf.
-const NORDSTERN_SCHALTEN = false;
+const NORDSTERN_SCHALTEN = true;  // freigegeben 28.11.2026: Team darf alle Räume verstellen
 const NORDSTERN_TEMP_MIN = 16;
 const NORDSTERN_TEMP_MAX = 22;
+// Höchstwerte wie in der CCU: Bäder 24 °C, alles andere 22 °C
+const NORDSTERN_TEMP_MAX_JE = { "climate.bad_teilnehmer_thermo_bad_og": 24 };
+const nordsternMax = (id) => NORDSTERN_TEMP_MAX_JE[id] || NORDSTERN_TEMP_MAX;
+// Manuelle Änderungen springen nach dieser Zeit aufs Wochenprogramm zurück (Cron alle 5 Minuten)
+const NORDSTERN_RUECKSPRUNG_MIN = 60;
+const NORDSTERN_PROTOKOLL_TAGE = 365;
 
 // Freigabe: welche Entitäten die App überhaupt sieht
 const NORDSTERN_BINAERE_KLASSEN = new Set(["smoke", "door", "window", "opening", "moisture", "lock"]);
@@ -3910,6 +3916,8 @@ async function buildNordstern(env, neu) {
       e.aktion = a.hvac_action || null;
       e.modus = a.preset_mode || null;
       e.feuchte = typeof a.current_humidity === "number" ? a.current_humidity : null;
+      e.min = NORDSTERN_TEMP_MIN;
+      e.max = nordsternMax(s.entity_id);
     } else if (kat === "rauch" || kat === "tuer") {
       if (kat === "rauch") {
         const geraet = String(a.friendly_name || "").replace(/\s+Alarm(status|zustand)?$/i, "").trim();
@@ -3967,30 +3975,111 @@ async function buildNordstern(env, neu) {
       if (b.niedrig === false && e.batterieKritisch == null) e.batterieKritisch = false;
     }
   }
-  const daten = { stand: new Date().toISOString(), schalten: NORDSTERN_SCHALTEN, grenzen: { min: NORDSTERN_TEMP_MIN, max: NORDSTERN_TEMP_MAX }, entitaeten: liste, vorlageFehler };
+  // laufende manuelle Änderungen (Rücksprung steht aus)
+  if (env.PNW_DATEN) {
+    try {
+      const l = await env.PNW_DATEN.list({ prefix: "nordstern:ruecksprung:" });
+      for (const k of l.keys) {
+        const r = await env.PNW_DATEN.get(k.name, "json");
+        const e = r && liste.find((x) => x.id === r.id);
+        if (e) e.manuellBis = r.bis;
+      }
+    } catch (err) { console.warn(`[nordstern] Rücksprünge nicht lesbar: ${err.message}`); }
+  }
+  const daten = { stand: new Date().toISOString(), schalten: NORDSTERN_SCHALTEN, grenzen: { min: NORDSTERN_TEMP_MIN, max: NORDSTERN_TEMP_MAX }, rueckspringMin: NORDSTERN_RUECKSPRUNG_MIN, entitaeten: liste, vorlageFehler };
   nordsternCache = { am: Date.now(), daten };
   return daten;
 }
 
-async function nordsternAktion(env, body, caller) {
+async function nordsternAktion(env, body, caller, name) {
   if (!NORDSTERN_SCHALTEN) return { ok: false, status: 403, error: "Schalten ist in dieser App derzeit nicht freigegeben" };
   const id = String(body.entity_id || "");
-  if (!/^climate\.[a-z0-9_]+$/.test(id)) return { ok: false, status: 400, error: "Nur Thermostate dürfen verstellt werden" };
-  const t = Number(body.temperatur);
-  if (!isFinite(t) || t < NORDSTERN_TEMP_MIN || t > NORDSTERN_TEMP_MAX) {
-    return { ok: false, status: 400, error: `Temperatur nur zwischen ${NORDSTERN_TEMP_MIN} und ${NORDSTERN_TEMP_MAX} °C` };
+  if (!NORDSTERN_HEIZUNG_MAP.has(id)) return { ok: false, status: 404, error: "Thermostat nicht freigegeben" };
+  const t = Math.round(Number(body.temperatur) * 2) / 2;
+  const max = nordsternMax(id);
+  if (!isFinite(t) || t < NORDSTERN_TEMP_MIN || t > max) {
+    return { ok: false, status: 400, error: `Temperatur nur zwischen ${NORDSTERN_TEMP_MIN} und ${max} °C` };
   }
-  const daten = await buildNordstern(env, false);
-  if (!daten.entitaeten.some((e) => e.id === id)) return { ok: false, status: 404, error: "Thermostat nicht freigegeben" };
-  await haAnfrage(env, "/api/services/climate/set_temperature", { method: "POST", body: JSON.stringify({ entity_id: id, temperature: Math.round(t * 2) / 2 }) });
-  console.log(`[nordstern] ${caller}: ${id} → ${t} °C`);
+  // Zustand vor der Änderung – für den Rücksprung und das Protokoll
+  const vorher = await (await haAnfrage(env, `/api/states/${id}`)).json();
+  const altSoll = typeof vorher.attributes?.temperature === "number" ? vorher.attributes.temperature : null;
+  await haAnfrage(env, "/api/services/climate/set_temperature", { method: "POST", body: JSON.stringify({ entity_id: id, temperature: t }) });
+
+  const jetzt = Date.now();
+  const raum = NORDSTERN_HEIZUNG_MAP.get(id).name;
+  if (env.PNW_DATEN) {
+    // Rücksprung: die erste Änderung merkt sich den Ausgangszustand, weitere verlängern nur die Frist
+    const key = `nordstern:ruecksprung:${id}`;
+    const alt = await env.PNW_DATEN.get(key, "json").catch(() => null);
+    const eintrag = {
+      id, raum,
+      bis: new Date(jetzt + NORDSTERN_RUECKSPRUNG_MIN * 60000).toISOString(),
+      modus: alt ? alt.modus : vorher.state,
+      soll: alt ? alt.soll : altSoll,
+    };
+    await env.PNW_DATEN.put(key, JSON.stringify(eintrag), { expirationTtl: 86400 });
+    // Protokoll: wer hat wann was verstellt
+    await env.PNW_DATEN.put(`nordstern:protokoll:${new Date(jetzt).toISOString()}:${id}`,
+      JSON.stringify({ am: new Date(jetzt).toISOString(), upn: caller, name: name || caller, id, raum, von: altSoll, auf: t }),
+      { expirationTtl: NORDSTERN_PROTOKOLL_TAGE * 86400 });
+  }
+  console.log(`[nordstern] ${caller}: ${raum} ${altSoll} → ${t} °C`);
   nordsternCache = { am: 0, daten: null };
   return { ok: true };
+}
+
+// Cron (alle 5 Min.): fällige manuelle Änderungen aufs Wochenprogramm zurücksetzen.
+// War das Thermostat vorher im Automatikbetrieb, wird „auto“ neu gesetzt (die CCU lädt
+// dann den Profilwert); sonst wird die alte Solltemperatur wiederhergestellt.
+async function nordsternRuecksprung(env) {
+  if (!env.PNW_DATEN) return 0;
+  const l = await env.PNW_DATEN.list({ prefix: "nordstern:ruecksprung:" });
+  let n = 0;
+  for (const k of l.keys) {
+    const r = await env.PNW_DATEN.get(k.name, "json");
+    if (!r || Date.parse(r.bis) > Date.now()) continue;
+    try {
+      if (r.modus === "auto") {
+        await haAnfrage(env, "/api/services/climate/set_hvac_mode", { method: "POST", body: JSON.stringify({ entity_id: r.id, hvac_mode: "auto" }) });
+      } else if (typeof r.soll === "number") {
+        await haAnfrage(env, "/api/services/climate/set_temperature", { method: "POST", body: JSON.stringify({ entity_id: r.id, temperature: r.soll }) });
+      }
+      await env.PNW_DATEN.delete(k.name);
+      n++;
+    } catch (e) {
+      console.warn(`[nordstern] Rücksprung ${r.id} fehlgeschlagen: ${e.message}`);
+    }
+  }
+  if (n) nordsternCache = { am: 0, daten: null };
+  return n;
+}
+
+// Verlauf der letzten Stunden für ein Thermostat (HA-History), ausgedünnt auf ≤ 200 Punkte
+async function nordsternVerlauf(env, id, stunden) {
+  if (!NORDSTERN_HEIZUNG_MAP.has(id)) throw Object.assign(new Error("Thermostat nicht freigegeben"), { status: 404 });
+  const start = new Date(Date.now() - stunden * 3600000).toISOString();
+  const r = await haAnfrage(env, `/api/history/period/${encodeURIComponent(start)}?filter_entity_id=${encodeURIComponent(id)}`);
+  const roh = ((await r.json()) || [])[0] || [];
+  let punkte = roh.map((s) => ({
+    t: s.last_updated || s.last_changed,
+    ist: typeof s.attributes?.current_temperature === "number" ? s.attributes.current_temperature : null,
+    soll: typeof s.attributes?.temperature === "number" ? s.attributes.temperature : null,
+  })).filter((p) => p.t && (p.ist != null || p.soll != null));
+  if (punkte.length > 200) {
+    const schritt = Math.ceil(punkte.length / 200);
+    punkte = punkte.filter((_, i) => i % schritt === 0 || i === punkte.length - 1);
+  }
+  return { id, raum: NORDSTERN_HEIZUNG_MAP.get(id).name, von: start, bis: new Date().toISOString(), punkte };
 }
 
 export default {
   // Cron-Trigger (wrangler.toml [triggers]): fertige Lernapp-Batches abholen
   async scheduled(event, env, ctx) {
+    if (event.cron === "*/5 * * * *") {
+      ctx.waitUntil(nordsternRuecksprung(env).then((n) => { if (n) console.log(`[nordstern] Cron: ${n} Thermostat(e) aufs Programm zurückgesetzt`); })
+        .catch((e) => console.warn(`[nordstern] Cron fehlgeschlagen: ${e.message}`)));
+      return;
+    }
     ctx.waitUntil(lernappAbholen(env).then((e) => { if (e.fertig) console.log(`[lernapp] Cron: ${e.fertig} Aufträge übernommen, ${e.karten} Karten`); })
       .catch((e) => console.warn(`[lernapp] Cron fehlgeschlagen: ${e.message}`)));
   },
@@ -4231,6 +4320,35 @@ export default {
         return json({ error: e.message }, e.status || 502, origin);
       }
     }
+    if (url.pathname === "/api/nordstern/verlauf" && request.method === "GET") {
+      const auth = await validateEntraToken(request.headers.get("Authorization"));
+      if (!auth.ok) return json({ error: auth.error }, 401, origin);
+      const caller = (auth.upn || "").trim().toLowerCase();
+      if (!caller.endsWith(`@${MAIL_DOMAIN}`)) return json({ error: "Konto gehört nicht zur Organisation" }, 403, origin);
+      { const gate = await endpunktGate(request, caller, "nordstern", origin); if (gate) return gate; }
+      try {
+        const std = Math.min(168, Math.max(1, Number(url.searchParams.get("stunden")) || 48));
+        return json(await nordsternVerlauf(env, url.searchParams.get("id") || "", std), 200, origin);
+      } catch (e) {
+        return json({ error: e.message }, e.status || 502, origin);
+      }
+    }
+    // Protokoll der Temperaturänderungen – nur Markus Peltz
+    if (url.pathname === "/api/nordstern/protokoll" && request.method === "GET") {
+      const auth = await validateEntraToken(request.headers.get("Authorization"));
+      if (!auth.ok) return json({ error: auth.error }, 401, origin);
+      const caller = (auth.upn || "").trim().toLowerCase();
+      if (!istZugriffImmer(caller)) return json({ error: "Nur für die Geschäftsführung" }, 403, origin);
+      const eintraege = [];
+      let cursor;
+      do {
+        const l = await env.PNW_DATEN.list({ prefix: "nordstern:protokoll:", cursor });
+        for (const k of l.keys) { const v = await env.PNW_DATEN.get(k.name, "json"); if (v) eintraege.push(v); }
+        cursor = l.list_complete ? null : l.cursor;
+      } while (cursor && eintraege.length < 1000);
+      eintraege.sort((x, y) => String(y.am).localeCompare(String(x.am)));
+      return json({ anzahl: eintraege.length, eintraege }, 200, origin);
+    }
     if (url.pathname === "/api/nordstern/aktion" && request.method === "POST") {
       const auth = await validateEntraToken(request.headers.get("Authorization"));
       if (!auth.ok) return json({ error: auth.error }, 401, origin);
@@ -4239,7 +4357,7 @@ export default {
       { const gate = await endpunktGate(request, caller, "nordstern", origin); if (gate) return gate; }
       try {
         const body = await request.json().catch(() => ({}));
-        const r = await nordsternAktion(env, body, caller);
+        const r = await nordsternAktion(env, body, caller, auth.name);
         return json(r.ok ? { ok: true } : { error: r.error }, r.ok ? 200 : r.status, origin);
       } catch (e) {
         return json({ error: e.message }, e.status || 502, origin);

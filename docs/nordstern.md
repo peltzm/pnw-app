@@ -14,7 +14,9 @@ Handy → nordstern.html (MSAL, Entra) → Worker pnw-kilanka-proxy /api/nordste
 - Zugriff: Entra-Gruppe `PNW-App-Nordstern` (Gruppe `GF` verschachtelt + Personen aus `nordsternteam@`), Skript `scripts/erstelle-pnw-app-nordstern.ps1`.
 - HA-Token: Long-Lived-Token des HA-Benutzers `pnw-worker` als Worker-Secret `HA_TOKEN`. Der Browser sieht HA nie direkt.
 - Freigegeben werden nur: `climate.*`, `lock.*`, `binary_sensor.*` (Rauch, Tür, Fenster, Öffnung, Wasser), Müll-Sensoren (Name/ID enthält Müll/Abfall/Tonne/…). Sperrliste: `NORDSTERN_SPERRE` im Worker.
-- Schalten: `NORDSTERN_SCHALTEN = false`. Wenn freigegeben, nur Solltemperatur der Thermostate zwischen 16 und 22 °C.
+- Schalten: freigegeben (28.11.2026) für alle Thermostate, 16–22 °C (Bad OG 24 °C). Jede Änderung springt nach 60 Min. per Cron (*/5) aufs Wochenprogramm zurück (vorher „auto“ → auto, sonst alte Solltemperatur). Protokoll in KV `nordstern:protokoll:*` (365 Tage), abrufbar über `/api/nordstern/protokoll` (nur Markus).
+- Verlauf: `/api/nordstern/verlauf?id=…&stunden=48` aus der HA-History.
+- Räume der Rauchmelder fest im Worker (`NORDSTERN_RAUCH_RAUM`), weil die HA-Template-API nur für Admins offen ist.
 
 ## cloudflared auf dem DietPi
 

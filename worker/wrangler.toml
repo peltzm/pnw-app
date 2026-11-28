@@ -13,7 +13,8 @@ kv_namespaces = [
 
 # Cron: Lernapp – fertige Batch-Aufträge bei Anthropic abholen (UTC)
 [triggers]
-crons = ["*/30 * * * *"]
+# */5: Nordstern – manuelle Heizungsänderungen nach 60 Min. aufs Wochenprogramm zurücksetzen
+crons = ["*/30 * * * *", "*/5 * * * *"]
 
 # Workers VPC: Home Assistant im Nordstern über den Cloudflare Tunnel „nordstern-ha“
 # (cloudflared-Container auf dem DietPi, VPC-Service „nordstern-ha“ → 127.0.0.1:8123).
