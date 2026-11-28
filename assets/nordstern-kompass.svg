@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Nordstern Haus: Kompassgehäuse mit Windrose, Nordspitze rot -->
+  <circle cx="32" cy="32" r="29" fill="#f5ede7" stroke="#7b3f1e" stroke-width="3"/>
+  <g stroke="#7b3f1e" stroke-width="1.6" stroke-linecap="round">
+    <line x1="32" y1="5.5" x2="32" y2="9"/><line x1="58.5" y1="32" x2="55" y2="32"/>
+    <line x1="32" y1="58.5" x2="32" y2="55"/><line x1="5.5" y1="32" x2="9" y2="32"/>
+    <line x1="50.7" y1="13.3" x2="48.6" y2="15.4"/><line x1="50.7" y1="50.7" x2="48.6" y2="48.6"/>
+    <line x1="13.3" y1="50.7" x2="15.4" y2="48.6"/><line x1="13.3" y1="13.3" x2="15.4" y2="15.4"/>
+  </g>
+  <!-- Nebenrichtungen (NO, SO, SW, NW) -->
+  <g>
+    <path d="M32 32 L46.5 17.5 L34.4 34.4 Z" fill="#d89a6e"/><path d="M32 32 L46.5 17.5 L29.6 29.6 Z" fill="#c47848"/>
+    <path d="M32 32 L46.5 46.5 L34.4 29.6 Z" fill="#d89a6e"/><path d="M32 32 L46.5 46.5 L29.6 34.4 Z" fill="#c47848"/>
+    <path d="M32 32 L17.5 46.5 L34.4 34.4 Z" fill="#d89a6e"/><path d="M32 32 L17.5 46.5 L29.6 29.6 Z" fill="#c47848"/>
+    <path d="M32 32 L17.5 17.5 L34.4 29.6 Z" fill="#d89a6e"/><path d="M32 32 L17.5 17.5 L29.6 34.4 Z" fill="#c47848"/>
+  </g>
+  <!-- Hauptrichtungen: O, S, W braun -->
+  <path d="M32 32 L53 32 L36 28.5 Z" fill="#a0603a"/><path d="M32 32 L53 32 L36 35.5 Z" fill="#7b3f1e"/>
+  <path d="M32 32 L32 53 L35.5 36 Z" fill="#a0603a"/><path d="M32 32 L32 53 L28.5 36 Z" fill="#7b3f1e"/>
+  <path d="M32 32 L11 32 L28 35.5 Z" fill="#a0603a"/><path d="M32 32 L11 32 L28 28.5 Z" fill="#7b3f1e"/>
+  <!-- Norden: Kompassnadel rot -->
+  <path d="M32 32 L32 9 L36 28 Z" fill="#c0392b"/><path d="M32 32 L32 9 L28 28 Z" fill="#e05a4a"/>
+  <circle cx="32" cy="32" r="3.2" fill="#ffffff" stroke="#7b3f1e" stroke-width="1.4"/>
+</svg>
