@@ -100,7 +100,7 @@ const ALLOWED_ORIGINS = [
 const CACHE_TTL_MIN = 10;
 
 // Bei jeder Worker-Änderung hochzählen — /api/health zeigt damit, ob der Deploy angekommen ist
-const WORKER_VERSION = "2026-11-28.3 (nordstern-dashboard-zuordnung)";
+const WORKER_VERSION = "2026-11-28.4 (nordstern-geraetebereich)";
 // OP-Abgleich: Rechnungen mit Datum vor diesem Stichtag gelten als Altbestand
 const OP_STICHTAG = "2026-01-01";
 
@@ -3906,17 +3906,22 @@ async function buildNordstern(env, neu) {
   }
   // Bereich, Geschoss (HA-Floors) und Gerät je Entität über die Template-API — fail-soft
   const alleIds = [...liste.map((e) => e.id), ...batterien.map((b) => b.id)];
-  let info = {};
+  let info = {}, vorlageFehler = null;
   if (alleIds.length) {
     try {
       const ids = JSON.stringify(alleIds);
       // Ausgabe als JSON { entity_id: [Bereich, Geschoss, Geräte-ID] }; äußere Klammern als
       // Ausdruck, damit Jinja „{{%“ nicht als Ausdrucksbeginn liest
-      const tpl = "{{ '{' }}{%- for i in " + ids + " -%}{{ i | tojson }}:{{ [area_name(i) or '', floor_name(i) or '', device_id(i) or ''] | tojson }}{{ ',' if not loop.last }}{%- endfor -%}{{ '}' }}";
+      // Bereich: eigener Bereich der Entität, sonst der Bereich ihres Geräts (X-Sense, Nuki)
+      const tpl = "{{ '{' }}{%- for i in " + ids + " -%}"
+        + "{%- set d = device_id(i) -%}{%- set a = area_id(i) or (area_id(d) if d else none) -%}"
+        + "{{ i | tojson }}:{{ [ (area_name(a) if a else '') or '', (floor_name(a) if a else '') or '', d or '' ] | tojson }}"
+        + "{{ ',' if not loop.last }}{%- endfor -%}{{ '}' }}";
       const r = await haAnfrage(env, "/api/template", { method: "POST", body: JSON.stringify({ template: tpl }) });
       info = JSON.parse(await r.text());
     } catch (err) {
       console.warn(`[nordstern] Bereiche/Geschosse nicht ladbar: ${err.message}`);
+      vorlageFehler = err.message;
     }
   }
   const geraetVon = new Map();
@@ -3940,7 +3945,7 @@ async function buildNordstern(env, neu) {
       if (b.niedrig === false && e.batterieKritisch == null) e.batterieKritisch = false;
     }
   }
-  const daten = { stand: new Date().toISOString(), schalten: NORDSTERN_SCHALTEN, grenzen: { min: NORDSTERN_TEMP_MIN, max: NORDSTERN_TEMP_MAX }, entitaeten: liste };
+  const daten = { stand: new Date().toISOString(), schalten: NORDSTERN_SCHALTEN, grenzen: { min: NORDSTERN_TEMP_MIN, max: NORDSTERN_TEMP_MAX }, entitaeten: liste, vorlageFehler };
   nordsternCache = { am: Date.now(), daten };
   return daten;
 }
