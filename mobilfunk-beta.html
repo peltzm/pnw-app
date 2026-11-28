@@ -375,11 +375,15 @@ async function graphAlle(pfad){
   }
   return alle;
 }
-function zuFeldern(f){
+function zuFeldern(f, leereLoeschen){
   const felder={};
   for(const s of SCHEMA){
     const v=f[s.key];
-    if(v===undefined||v===null||v==='') continue;
+    if(v===undefined||v===null||v===''){
+      // Beim Aktualisieren geleerte Felder in SharePoint ebenfalls leeren (sonst bleibt der alte Wert stehen)
+      if(leereLoeschen && s.sp!=='Title') felder[s.sp]=null;
+      continue;
+    }
     felder[s.sp]=(s.typ==='datum')?(v+'T00:00:00Z'):v;
   }
   return felder;
@@ -412,7 +416,7 @@ async function ladeDaten(){
 async function speichern(f){
   if(!online){ renderAll(); return; }
   if(f._spId){
-    await graph(listenBasis+'/items/'+f._spId+'/fields', {method:'PATCH', body:JSON.stringify(zuFeldern(f))});
+    await graph(listenBasis+'/items/'+f._spId+'/fields', {method:'PATCH', body:JSON.stringify(zuFeldern(f, true))});
   }else{
     const res = await graph(listenBasis+'/items', {method:'POST', body:JSON.stringify({fields:zuFeldern(f)})});
     f._spId = res.id;
