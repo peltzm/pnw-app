@@ -100,7 +100,7 @@ const ALLOWED_ORIGINS = [
 const CACHE_TTL_MIN = 10;
 
 // Bei jeder Worker-Änderung hochzählen — /api/health zeigt damit, ob der Deploy angekommen ist
-const WORKER_VERSION = "2026-11-28.4 (nordstern-geraetebereich)";
+const WORKER_VERSION = "2026-11-28.5 (nordstern-rauch-raeume)";
 // OP-Abgleich: Rechnungen mit Datum vor diesem Stichtag gelten als Altbestand
 const OP_STICHTAG = "2026-01-01";
 
@@ -3816,6 +3816,18 @@ const NORDSTERN_HEIZUNG = [
 const NORDSTERN_HEIZUNG_MAP = new Map(NORDSTERN_HEIZUNG.map(([id, name, geschoss], i) => [id, { name, geschoss, pos: i }]));
 // Batteriesensoren, die fest einem Gerät zugeordnet werden (zusätzlich zur Zuordnung über das HA-Gerät)
 const NORDSTERN_BATTERIE_FEST = { "sensor.nordstern_batterie": "lock.nordstern" };
+// Rauchmelder (X-Sense): Raum und Geschoss je Gerätename – wie in HA unter Geräte hinterlegt.
+// Fest im Worker, weil die HA-Template-API (Bereiche) nur Administratoren offensteht
+// und der Benutzer pnw-worker bewusst kein Admin ist.
+const NORDSTERN_RAUCH_RAUM = {
+  "Rauchmelder":   ["Windfang", "Erdgeschoss"],
+  "Rauchmelder 2": ["Büro Mitarbeiter", "Erdgeschoss"],
+  "Rauchmelder 3": ["Dialog", "Erdgeschoss"],
+  "Rauchmelder 4": ["Wohnzimmer", "Erdgeschoss"],
+  "Rauchmelder 5": ["Keller 1", "Keller"],
+  "Rauchmelder 6": ["Flur OG", "Obergeschoss"],
+  "Rauchmelder 7": ["Schlafen 1", "Obergeschoss"],
+};
 // Anzeigenamen für Schloss/Tür wie im Dashboard
 const NORDSTERN_NAMEN = { "lock.nordstern": "Haustür", "binary_sensor.nordstern_tur": "Türsensor Haustür" };
 
@@ -3894,6 +3906,11 @@ async function buildNordstern(env, neu) {
       e.modus = a.preset_mode || null;
       e.feuchte = typeof a.current_humidity === "number" ? a.current_humidity : null;
     } else if (kat === "rauch" || kat === "tuer") {
+      if (kat === "rauch") {
+        const geraet = String(a.friendly_name || "").replace(/\s+Alarm(status|zustand)?$/i, "").trim();
+        const raum = NORDSTERN_RAUCH_RAUM[geraet];
+        if (raum) { e.festBereich = raum[0]; e.festGeschoss = raum[1]; }
+      }
       e.klasse = a.device_class || (s.entity_id.startsWith("lock.") ? "lock" : null);
       // manche Integrationen (Nuki) liefern die Batterie als Attribut
       if (zahl(a.battery_level) != null) e.batterie = zahl(a.battery_level);
@@ -3927,9 +3944,9 @@ async function buildNordstern(env, neu) {
   const geraetVon = new Map();
   for (const e of liste) {
     const [bereich, geschoss, geraet] = info[e.id] || [];
-    e.bereich = bereich || "";
+    e.bereich = e.festBereich || bereich || "";
     e.geschoss = e.festGeschoss || geschoss || "";
-    delete e.festGeschoss;
+    delete e.festGeschoss; delete e.festBereich;
     if (geraet && (e.kategorie === "rauch" || e.kategorie === "tuer")) {
       if (!geraetVon.has(geraet)) geraetVon.set(geraet, []);
       geraetVon.get(geraet).push(e);
