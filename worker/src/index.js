@@ -100,7 +100,7 @@ const ALLOWED_ORIGINS = [
 const CACHE_TTL_MIN = 10;
 
 // Bei jeder Worker-Änderung hochzählen — /api/health zeigt damit, ob der Deploy angekommen ist
-const WORKER_VERSION = "2026-11-28.2 (nordstern-ampeln)";
+const WORKER_VERSION = "2026-11-28.3 (nordstern-dashboard-zuordnung)";
 // OP-Abgleich: Rechnungen mit Datum vor diesem Stichtag gelten als Altbestand
 const OP_STICHTAG = "2026-01-01";
 
@@ -3789,6 +3789,36 @@ const NORDSTERN_MUELL = /m(ue|ü)ll|abfall|tonne|papier|gelb|bio|restm/i;
 // Entitäten, die nie ausgeliefert werden (Teilstring der entity_id)
 const NORDSTERN_SPERRE = [];
 
+// Thermostate wie im HA-Dashboard „Nordstern_Dashboard“ (Stand 28.11.2026): nur diese
+// werden ausgeliefert – Einzelthermostate in CCU-Gruppen (Zimmer 1, Wohnen/Essen) bleiben
+// damit außen vor. Reihenfolge = Anzeige.
+const NORDSTERN_HEIZUNG = [
+  ["climate.zimmer_1", "Zimmer 1", "Obergeschoss"],
+  ["climate.thermo_zimmer_2_thermo_zimmer_2", "Zimmer 2", "Obergeschoss"],
+  ["climate.thermo_zimmer_3", "Zimmer 3", "Obergeschoss"],
+  ["climate.thermo_zimmer_4", "Zimmer 4", "Obergeschoss"],
+  ["climate.thermo_zimmer_5", "Zimmer 5", "Obergeschoss"],
+  ["climate.bad_teilnehmer_thermo_bad_og", "Bad OG", "Obergeschoss"],
+  ["climate.thermo_flur_og_thermo_flur_og", "Flur OG", "Obergeschoss"],
+  ["climate.wohnen_essen_int0000002", "Wohnen / Essen", "Erdgeschoss"],
+  ["climate.thermo_kuche", "Küche", "Erdgeschoss"],
+  ["climate.thermo_flur_hof", "Flur Hof", "Erdgeschoss"],
+  ["climate.thermo_wc", "WC", "Erdgeschoss"],
+  ["climate.thermo_buro", "Büro", "Erdgeschoss"],
+  ["climate.thermo_dialog", "Dialog", "Erdgeschoss"],
+  ["climate.buro_mitarbeiter_thermo_warte", "Warte", "Erdgeschoss"],
+  ["climate.thermo_windfang", "Windfang", "Erdgeschoss"],
+  ["climate.hobby_therm_ug_hobby_r4m_0039a26993f441_therm_ug_hobby_r4m_0039a26993f441", "Hobby", "Keller"],
+  ["climate.keller_1_therm_ug_trockenraum_1_r4m_0039a26993ec5f_keller_1_r4m_0039a26993ec5f", "Trockenraum", "Keller"],
+  ["climate.hmip_etrv_b_2_r4m_0039a0c98a8de9", "Waschen", "Keller"],
+  ["climate.hm_cc_rt_dn_ltk0133022", "Raum unbekannt (LTK0133022)", "Keller"],
+];
+const NORDSTERN_HEIZUNG_MAP = new Map(NORDSTERN_HEIZUNG.map(([id, name, geschoss], i) => [id, { name, geschoss, pos: i }]));
+// Batteriesensoren, die fest einem Gerät zugeordnet werden (zusätzlich zur Zuordnung über das HA-Gerät)
+const NORDSTERN_BATTERIE_FEST = { "sensor.nordstern_batterie": "lock.nordstern" };
+// Anzeigenamen für Schloss/Tür wie im Dashboard
+const NORDSTERN_NAMEN = { "lock.nordstern": "Haustür", "binary_sensor.nordstern_tur": "Türsensor Haustür" };
+
 let nordsternCache = { am: 0, daten: null };
 
 function nordsternKategorie(s) {
@@ -3796,7 +3826,7 @@ function nordsternKategorie(s) {
   const dom = id.split(".")[0];
   const a = s.attributes || {};
   if (NORDSTERN_SPERRE.some((x) => id.includes(x))) return null;
-  if (dom === "climate") return "heizung";
+  if (dom === "climate") return NORDSTERN_HEIZUNG_MAP.has(id) ? "heizung" : null;
   if (dom === "lock") return "tuer";
   if (dom === "binary_sensor") {
     if (a.device_class === "smoke") return "rauch";
@@ -3838,7 +3868,7 @@ async function buildNordstern(env, neu) {
   for (const s of states) {
     const a = s.attributes || {};
     const dom = s.entity_id.split(".")[0];
-    if ((dom === "sensor" || dom === "binary_sensor") && a.device_class === "battery") {
+    if (NORDSTERN_BATTERIE_FEST[s.entity_id] || ((dom === "sensor" || dom === "binary_sensor") && a.device_class === "battery")) {
       batterien.push({ id: s.entity_id, zustand: s.state, prozent: dom === "sensor" ? zahl(s.state) : null, niedrig: dom === "binary_sensor" ? s.state === "on" : null });
       continue;
     }
@@ -3846,7 +3876,7 @@ async function buildNordstern(env, neu) {
     if (!kat) continue;
     const e = {
       id: s.entity_id,
-      name: a.friendly_name || s.entity_id,
+      name: NORDSTERN_NAMEN[s.entity_id] || a.friendly_name || s.entity_id,
       kategorie: kat,
       zustand: s.state,
       geaendert: s.last_changed || null,
@@ -3854,6 +3884,10 @@ async function buildNordstern(env, neu) {
       geschoss: "",
     };
     if (kat === "heizung") {
+      const fest = NORDSTERN_HEIZUNG_MAP.get(s.entity_id);
+      e.name = fest.name;
+      e.festGeschoss = fest.geschoss;
+      e.pos = fest.pos;
       e.ist = typeof a.current_temperature === "number" ? a.current_temperature : null;
       e.soll = typeof a.temperature === "number" ? a.temperature : null;
       e.aktion = a.hvac_action || null;
@@ -3889,7 +3923,8 @@ async function buildNordstern(env, neu) {
   for (const e of liste) {
     const [bereich, geschoss, geraet] = info[e.id] || [];
     e.bereich = bereich || "";
-    e.geschoss = geschoss || "";
+    e.geschoss = e.festGeschoss || geschoss || "";
+    delete e.festGeschoss;
     if (geraet && (e.kategorie === "rauch" || e.kategorie === "tuer")) {
       if (!geraetVon.has(geraet)) geraetVon.set(geraet, []);
       geraetVon.get(geraet).push(e);
@@ -3898,7 +3933,8 @@ async function buildNordstern(env, neu) {
   // Batteriewerte den Rauchmeldern/Schlössern desselben Geräts zuordnen
   for (const b of batterien) {
     const geraet = (info[b.id] || [])[2];
-    for (const e of geraetVon.get(geraet) || []) {
+    const ziele = NORDSTERN_BATTERIE_FEST[b.id] ? liste.filter((e) => e.id === NORDSTERN_BATTERIE_FEST[b.id]) : (geraetVon.get(geraet) || []);
+    for (const e of ziele) {
       if (b.prozent != null) e.batterie = b.prozent;
       if (b.niedrig === true) e.batterieKritisch = true;
       if (b.niedrig === false && e.batterieKritisch == null) e.batterieKritisch = false;

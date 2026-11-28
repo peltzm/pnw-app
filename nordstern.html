@@ -94,6 +94,16 @@ body{font-family:'Kodchasan','Segoe UI',-apple-system,BlinkMacSystemFont,sans-se
 .kachel.k-rot{border-left:4px solid var(--error);background:var(--error-bg)}
 .kachel.k-grau{opacity:.6}
 .regelhinweis{font-size:11.5px;color:var(--text-hint);margin-top:6px}
+.tonnen{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:4px}
+.tonne{background:var(--surface);border:1px solid var(--border);border-bottom:5px solid var(--ok);border-radius:var(--radius-lg);padding:12px 4px 10px;text-align:center}
+.tonne.t-gelb{border-bottom-color:#d4a017;background:#fff8e1}
+.tonne.t-rot{border-bottom-color:var(--error);background:var(--error-bg)}
+.tonne .t-name{font-size:12px;font-weight:600;margin-top:4px}
+.tonne .t-tage{font-size:15px;font-weight:700;margin-top:2px;line-height:1.2}
+.tonne .t-datum{font-size:11px;color:var(--text-muted)}
+.muell-hinweis{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px 14px;margin-bottom:8px}
+.muell-hinweis .name{font-size:12px;color:var(--text-muted)}
+.muell-hinweis .hinweis{font-size:16px;font-weight:700}
 </style>
 </head>
 <body>
@@ -250,9 +260,9 @@ async function laden(neu, still){
 }
 
 /* ── Ampel-Regeln ──────────────────────────────────────────────
- * Heizung (Abweichung Ist zu Soll in % vom Soll, nur erreichbare Thermostate):
- *   grün  mehr als 50 % der Thermostate innerhalb ±15 %
- *   gelb  mehr als 50 % innerhalb ±30 %
+ * Heizung (Abweichung Ist zu Soll in Kelvin, nur erreichbare Thermostate):
+ *   grün  mehr als 50 % der Thermostate innerhalb ±1,5 K
+ *   gelb  mehr als 50 % innerhalb ±3 K
  *   rot   sonst – oder mehr als 4 Thermostate nicht erreichbar
  * Sicherheit:
  *   rot   Rauchalarm, Rauchmelder nicht erreichbar, Batterie Rauchmelder/Nuki < 10 %
@@ -260,13 +270,14 @@ async function laden(neu, still){
  *   grün  sonst
  * Müll:  rot heute/morgen · gelb übermorgen · grün sonst
  * ───────────────────────────────────────────────────────────── */
-const HZ_GRUEN = 15, HZ_GELB = 30, HZ_MAX_OFFLINE = 4, BAT_ROT = 10, BAT_GELB = 25;
+const HZ_GRUEN = 1.5, HZ_GELB = 3, HZ_MAX_OFFLINE = 4, BAT_ROT = 10, BAT_GELB = 25; // Heizung in Kelvin
 const RANG = {gruen:0, gelb:1, rot:2};
+const kDe = n => n.toLocaleString('de-DE',{maximumFractionDigits:1});
 const schlimmer = (a,b) => RANG[a] >= RANG[b] ? a : b;
 
 function abweichung(e){
   if (UNKLAR.includes(e.zustand) || e.ist==null || e.soll==null || !e.soll) return null;
-  return Math.abs(e.ist - e.soll) / e.soll * 100;
+  return Math.abs(e.ist - e.soll);
 }
 function farbeThermostat(e){
   const d = abweichung(e);
@@ -280,7 +291,7 @@ function bewertungHeizung(liste){
   const n30 = ok.filter(e=>abweichung(e)<=HZ_GELB).length;
   let farbe = !ok.length ? 'rot' : n15/ok.length > 0.5 ? 'gruen' : n30/ok.length > 0.5 ? 'gelb' : 'rot';
   if (offline > HZ_MAX_OFFLINE) farbe = 'rot';
-  let text = ok.length ? `${n15} von ${ok.length} im Zielbereich (±${HZ_GRUEN} %)` : 'Keine Daten';
+  let text = ok.length ? `${n15} von ${ok.length} im Zielbereich (±${kDe(HZ_GRUEN)} K)` : 'Keine Daten';
   if (offline) text += ` · ${offline} nicht erreichbar`;
   return { farbe, text };
 }
@@ -320,7 +331,7 @@ function bewertungMuell(tonnen){
 }
 
 /* ── Geschosse ─────────────────────────────────────────────── */
-const GESCHOSS_ORDNUNG = ['Dachgeschoss','Obergeschoss','Erdgeschoss','Untergeschoss','Ohne Geschoss'];
+const GESCHOSS_ORDNUNG = ['Dachgeschoss','Obergeschoss','Erdgeschoss','Keller','Untergeschoss','Ohne Geschoss'];
 function geschossVon(e){
   if (e.geschoss) return e.geschoss;
   const t = (e.bereich+' '+e.name);
@@ -333,6 +344,7 @@ function geschossVon(e){
 function nachGeschoss(liste){
   const m = new Map();
   for (const e of liste){ const g = geschossVon(e); if (!m.has(g)) m.set(g, []); m.get(g).push(e); }
+  for (const l of m.values()) l.sort((a,b)=>(a.pos??999)-(b.pos??999));
   const pos = g => { const i = GESCHOSS_ORDNUNG.indexOf(g); return i<0 ? 2.5 : i; };
   return [...m.entries()].sort((a,b)=> pos(a[0])-pos(b[0]) || a[0].localeCompare(b[0],'de'));
 }
@@ -351,7 +363,7 @@ function kachelHeizung(e){
       <button data-id="${esc(e.id)}" data-t="${sv+0.5}" ${sv+0.5>DATEN.grenzen.max?'disabled':''} aria-label="wärmer">+</button></div>`;
   }
   return `<div class="kachel k-${f}">
-    <div class="name">${esc(schoenerName(e.name,'heizung'))}</div>
+    <div class="name">${esc(e.name)}</div>
     <div class="wert">${grad(e.ist)}<small> °C</small></div>
     <div class="neben">${unklar ? 'nicht erreichbar' : 'Soll '+grad(e.soll)+' °C'+(heizt?' · heizt':'')}</div>
     ${regler}
@@ -376,8 +388,9 @@ function kachelTuer(e){
     const t = {locked:'Abgeschlossen', unlocked:'Nicht abgeschlossen', locking:'Schließt …', unlocking:'Öffnet …', jammed:'Blockiert', open:'Offen'};
     text = t[e.zustand] || e.zustand;
   } else text = e.zustand==='on' ? 'Offen' : 'Geschlossen';
-  if (unklar) text = 'Nicht erreichbar';
-  return `<div class="kachel k-${farbeTuer(e)}"><div class="name">${esc(schoenerName(e.name,'tuer'))}</div>
+  if (unklar) text = e.id.startsWith('lock.') ? 'Nicht erreichbar' : 'Unbekannt';
+  const kf = (unklar && !e.id.startsWith('lock.')) ? 'grau' : farbeTuer(e);
+  return `<div class="kachel k-${kf}"><div class="name">${esc(schoenerName(e.name,'tuer'))}</div>
     <div class="wert" style="font-size:17px">${esc(text)}</div>
     <div class="neben">${[batterieText(e), seit(e.geaendert)].filter(Boolean).map(esc).join(' · ')}</div></div>`;
 }
@@ -386,24 +399,44 @@ function datumKurz(v){ const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(v||'')); r
 function tageText(n){ return n===0 ? 'Heute' : n===1 ? 'Morgen' : n===2 ? 'Übermorgen' : 'in '+n+' Tagen'; }
 /* Waste Collection Schedule: „X“ (Tage) und „X Datum“ werden zu einer Kachel
  * je Tonne; reine Hinweistexte („Du musst heute …“) laufen über die volle Breite. */
+const TONNEN = [
+  { key:'braune_tonne',   name:'Bio',         farbe:'#7b4a26' },
+  { key:'gelbe_tonne',    name:'Gelbe Tonne', farbe:'#f2c200' },
+  { key:'gruene_tonne',   name:'Papier',      farbe:'#2e7d32' },
+  { key:'schwarze_tonne', name:'Restmüll',    farbe:'#2b2b2b' }
+];
+function tageAus(z){
+  z = String(z||'');
+  if (/^\d+$/.test(z)) return Number(z);
+  if (/übermorgen/i.test(z)) return 2;
+  if (/heute/i.test(z)) return 0;
+  if (/morgen/i.test(z)) return 1;
+  const m = /(\d+)/.exec(z); return m ? Number(m[1]) : null;
+}
+/* Tonnen über die festen Sensoren der Waste Collection Schedule
+ * (sensor.waste_collection_schedule_<tonne> und …_datum); alle übrigen
+ * Müll-Sensoren mit Text („Du musst heute …“) laufen als Hinweis oben. */
 function muellZusammenfassen(liste){
-  const tonnen = new Map(), texte = [];
-  for (const e of liste){
-    const roh = String(e.zustand);
-    if (UNKLAR.includes(roh)) continue;
-    const name = schoenerName(e.name,'muell');
-    const istDatum = /\sDatum$/i.test(name) || /^\d{4}-\d{2}-\d{2}/.test(roh);
-    const istTage = /^\d+$/.test(roh);
-    if (!istDatum && !istTage){ texte.push({ name, text: roh }); continue; }
-    const basis = name.replace(/\s+Datum$/i,'');
-    const t = tonnen.get(basis) || { name: basis, tage: null, datum: '' };
-    if (istTage) t.tage = Number(roh);
-    if (istDatum) t.datum = datumKurz(roh);
-    if (!t.datum && e.termin) t.datum = datumKurz(e.termin);
-    tonnen.set(basis, t);
-  }
-  const ts = [...tonnen.values()].sort((x,y)=>(x.tage??999)-(y.tage??999));
-  return { texte, tonnen: ts };
+  const praefix = 'sensor.waste_collection_schedule_';
+  const tonnen = TONNEN.map(t => {
+    const e = liste.find(x => x.id === praefix + t.key);
+    const d = liste.find(x => x.id === praefix + t.key + '_datum');
+    const tage = e && !UNKLAR.includes(e.zustand) ? tageAus(e.zustand) : null;
+    const datum = (d && datumKurz(d.zustand)) || (e && (datumKurz(e.termin) || datumKurz(e.zustand))) || '';
+    return { ...t, tage, datum, vorhanden: !!e };
+  });
+  const texte = liste.filter(x => !x.id.startsWith(praefix) && !UNKLAR.includes(x.zustand) && !/^\d+$/.test(x.zustand) && !/^\d{4}-\d{2}-\d{2}/.test(x.zustand))
+    .map(x => ({ name: schoenerName(x.name,'muell'), text: x.zustand }))
+    .sort((a,b) => (/heute/i.test(a.name)?0:1) - (/heute/i.test(b.name)?0:1));
+  const sortiert = tonnen.filter(t=>t.vorhanden).sort((x,y)=>(x.tage??999)-(y.tage??999));
+  return { texte, tonnen: sortiert, alle: tonnen.filter(t=>t.vorhanden) };
+}
+function tonneSvg(farbe){
+  return `<svg viewBox="0 0 48 58" width="46" height="56" aria-hidden="true">
+    <rect x="17" y="2" width="14" height="6" rx="2" fill="${farbe}"/>
+    <rect x="5" y="7" width="38" height="7" rx="2" fill="${farbe}"/>
+    <path d="M9 16h30l-3 36a4 4 0 0 1-4 4H16a4 4 0 0 1-4-4z" fill="${farbe}"/>
+    <path d="M18 23v26M24 23v26M30 23v26" stroke="rgba(255,255,255,.4)" stroke-width="2.2" stroke-linecap="round"/></svg>`;
 }
 function farbeTonne(t){ return t.tage==null ? 'gruen' : t.tage<=1 ? 'rot' : t.tage===2 ? 'gelb' : 'gruen'; }
 
@@ -418,7 +451,7 @@ window.addEventListener('hashchange', ()=>{ if (DATEN) zeichne(); window.scrollT
 
 function zeichne(){
   const L = DATEN.entitaeten || [];
-  const nach = k => L.filter(e=>e.kategorie===k).sort((a,b)=>schoenerName(a.name,k).localeCompare(schoenerName(b.name,k),'de'));
+  const nach = k => L.filter(e=>e.kategorie===k).sort((a,b)=>(a.pos??999)-(b.pos??999) || schoenerName(a.name,k).localeCompare(schoenerName(b.name,k),'de'));
   const rauch = nach('rauch'), tuer = nach('tuer'), heiz = nach('heizung'), muell = nach('muell');
   const M = muellZusammenfassen(muell);
   const bw = { heizung: bewertungHeizung(heiz), sicherheit: bewertungSicherheit(rauch, tuer), muell: bewertungMuell(M.tonnen) };
@@ -442,18 +475,19 @@ function zeichne(){
           <span><div class="a-titel">${ANSICHTEN[v].titel}</div><div class="a-text">${esc(bw[v].text)}</div></span></div>`;
     if (v==='heizung'){
       for (const [g, l] of nachGeschoss(heiz)) h += `<div class="abschnitt"><h2>${esc(g)}</h2><div class="raster">${l.map(kachelHeizung).join('')}</div></div>`;
-      h += `<div class="regelhinweis">Ampel: grün, wenn mehr als die Hälfte der Thermostate höchstens ${HZ_GRUEN} % vom Soll abweicht; gelb bis ${HZ_GELB} %; rot darüber oder bei mehr als ${HZ_MAX_OFFLINE} nicht erreichbaren Thermostaten.</div>`;
+      h += `<div class="regelhinweis">Ampel: grün, wenn mehr als die Hälfte der Thermostate höchstens ${kDe(HZ_GRUEN)} K vom Soll abweicht; gelb bis ${kDe(HZ_GELB)} K; rot darüber oder bei mehr als ${HZ_MAX_OFFLINE} nicht erreichbaren Thermostaten.</div>`;
     } else if (v==='sicherheit'){
       if (tuer.length) h += `<div class="abschnitt"><h2>Türen &amp; Schloss</h2><div class="raster">${tuer.map(kachelTuer).join('')}</div></div>`;
       for (const [g, l] of nachGeschoss(rauch)) h += `<div class="abschnitt"><h2>Rauchmelder · ${esc(g)}</h2><div class="raster">${l.map(kachelRauch).join('')}</div></div>`;
       h += `<div class="regelhinweis">Ampel: rot bei Alarm, nicht erreichbarem Rauchmelder oder Batterie unter ${BAT_ROT} %; gelb bei Batterie ${BAT_ROT}–${BAT_GELB} %.</div>`;
     } else if (v==='muell'){
-      h += '<div class="raster">';
-      h += M.texte.map(t=>`<div class="kachel breit"><div class="name">${esc(t.name)}</div><div class="hinweis">${esc(t.text)}</div></div>`).join('');
-      h += M.tonnen.map(t=>`<div class="kachel k-${farbeTonne(t)}"><div class="name">${esc(t.name)}</div>
-        <div class="wert" style="font-size:19px">${t.tage!=null ? tageText(t.tage) : esc(t.datum||'–')}</div>
-        ${t.tage!=null && t.datum ? `<div class="neben">${esc(t.datum)}</div>` : ''}</div>`).join('');
-      h += '</div>';
+      h += M.texte.map(t=>`<div class="muell-hinweis"><div class="name">${esc(t.name)}</div><div class="hinweis">${esc(t.text)}</div></div>`).join('');
+      h += '<div class="tonnen">' + M.alle.map(t=>`<div class="tonne t-${farbeTonne(t)}">
+          ${tonneSvg(t.farbe)}
+          <div class="t-name">${esc(t.name)}</div>
+          <div class="t-tage">${t.tage!=null ? esc(tageText(t.tage)) : '–'}</div>
+          ${t.datum ? `<div class="t-datum">${esc(t.datum)}</div>` : ''}</div>`).join('') + '</div>';
+      h += `<div class="regelhinweis">Ampel: rot heute oder morgen, gelb übermorgen.</div>`;
     }
   }
   document.getElementById('inhalt').innerHTML = h;
