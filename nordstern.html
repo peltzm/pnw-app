@@ -103,15 +103,16 @@ body{font-family:'Kodchasan','Segoe UI',-apple-system,BlinkMacSystemFont,sans-se
 .badge.b-gelb{background:#fff8e1;color:#8a6d00;border-color:#d4a017}
 .badge.b-rot{background:var(--error-bg);color:var(--error);border-color:var(--error)}
 .raster.eins{grid-template-columns:1fr}
-.kachel.th{padding:10px 12px}
-.th-zeile{display:flex;gap:12px;align-items:center}
-.th-sym{background:none;border:none;padding:0;cursor:pointer;flex-shrink:0}
-.th-text{flex:1;min-width:0}
-.th-ist{font-size:26px;font-weight:700;line-height:1.15}
-.st{display:flex;align-items:center;gap:10px;margin-top:8px}
-.st button{width:40px;height:40px;border-radius:50%;border:1px solid var(--border-strong);background:var(--surface);font-size:20px;font-family:inherit;color:var(--text);cursor:pointer}
+.kachel.th{padding:10px 10px 8px;min-height:0;justify-content:flex-start}
+.kachel.breit{grid-column:1/-1}
+.th-kopf{display:flex;align-items:center;gap:6px}
+.th-sym{background:none;border:none;padding:0;cursor:pointer;font-size:22px;line-height:1;flex-shrink:0}
+.th-ist{font-size:22px;font-weight:700;line-height:1.2;margin-top:2px}
+.kachel.th .neben{font-size:11px;margin-top:0}
+.st{display:flex;align-items:center;justify-content:space-between;gap:4px;margin-top:6px}
+.st button{width:32px;height:32px;border-radius:50%;border:1px solid var(--border-strong);background:var(--surface);font-size:17px;line-height:1;font-family:inherit;color:var(--text);cursor:pointer;padding:0}
 .st button:disabled{opacity:.35}
-.st-wert{font-size:16px;font-weight:600;min-width:70px;text-align:center}
+.st-wert{font-size:13.5px;font-weight:600;text-align:center;white-space:nowrap}
 .st-wert.wartet{color:var(--blue)}
 .verlauf{margin-top:10px;border-top:1px solid var(--border);padding-top:8px;font-size:12px;color:var(--text-muted)}
 .verlauf.fehler{color:var(--error)}
@@ -430,17 +431,16 @@ function kachelHeizung(e){
   }
   const info = unklar ? 'Nicht erreichbar'
     : (e.manuellBis ? `Manuell bis ${uhrzeit(e.manuellBis)} Uhr` : (heizt ? 'Heizt gerade' : 'Strich = Soll'));
-  return `<div class="kachel th k-${f}">
-    <div class="th-zeile">
-      <button class="th-sym" data-verlauf="${esc(e.id)}" aria-label="Verlauf ${esc(e.name)}">${thermometerSvg(unklar?null:e.ist, soll, f)}</button>
-      <div class="th-text">
-        <div class="name">${esc(e.name)}</div>
-        <div class="th-ist" style="color:${FARBE_HEX[f]}">${unklar ? '–' : grad(e.ist)+' °C'}</div>
-        <div class="neben">${esc(info)}</div>
-        ${regler}
-      </div>
+  const offen = VERLAUF_OFFEN===e.id;
+  return `<div class="kachel th k-${f} ${offen?'breit':''}">
+    <div class="th-kopf">
+      <button class="th-sym" data-verlauf="${esc(e.id)}" aria-label="Verlauf ${esc(e.name)}">🌡️</button>
+      <div class="name">${esc(e.name)}</div>
     </div>
-    ${VERLAUF_OFFEN===e.id ? verlaufHtml(e) : ''}
+    <div class="th-ist" style="color:${FARBE_HEX[f]}">${unklar ? '–' : grad(e.ist)+' °C'}</div>
+    <div class="neben">${esc(info)}</div>
+    ${regler}
+    ${offen ? verlaufHtml(e) : ''}
   </div>`;
 }
 /* 48-h-Diagramm: Ist als Linie, Soll als gestrichelte Stufenlinie */
@@ -592,9 +592,9 @@ function zeichne(){
         let f = 'gruen'; l.forEach(e => { const x = farbeThermostat(e); f = schlimmer(f, x==='grau' ? 'gelb' : x); });
         h += `<details class="geschoss" data-g="${esc(g)}" ${OFFEN.has(g)?'open':''}>
           <summary><span class="punkt ${f}"></span>${esc(g)}</summary>
-          <div class="raster eins">${l.map(kachelHeizung).join('')}</div></details>`;
+          <div class="raster">${l.map(kachelHeizung).join('')}</div></details>`;
       }
-      h += `<div class="regelhinweis">Thermometer antippen für den Verlauf der letzten 48 Stunden. Mit − und + stellst du die Solltemperatur; nach ${DATEN.rueckspringMin||60} Minuten gilt wieder das Wochenprogramm.</div>`;
+      h += `<div class="regelhinweis">🌡️ antippen für den Verlauf der letzten 48 Stunden. Mit − und + stellst du die Solltemperatur; nach ${DATEN.rueckspringMin||60} Minuten gilt wieder das Wochenprogramm.</div>`;
       h += `<div class="regelhinweis">Ampel: grün, wenn mehr als die Hälfte der Thermostate höchstens ${kDe(HZ_GRUEN)} K vom Soll abweicht; gelb bis ${kDe(HZ_GELB)} K; rot darüber oder bei mehr als ${HZ_MAX_OFFLINE} nicht erreichbaren Thermostaten.</div>`;
     } else if (v==='sicherheit'){
       if (tuer.length) h += `<div class="abschnitt"><h2>Haustür</h2><div class="raster">${tuer.map(e => kachelTuer(e) + kachelBatterie(e)).join('')}</div></div>`;
