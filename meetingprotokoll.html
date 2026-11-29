@@ -849,6 +849,29 @@ const SP_FOLDERS = {
   konferenz:  'Nordstern/Protokolle/Konferenz Stationaer',
 };
 
+// Teammeeting-Protokolle je Team in eigene Unterordner (11/2026) — der Zugriff
+// wird dort pro Ordner über die Team-Gruppen gesteuert (Team-Joerg, Team-Laura,
+// Team-Nadine, Team Nordstern; Leitung nur Leitungsrunde; Großteam alle).
+// Ordnernamen exakt wie in SharePoint angelegt.
+const TEAMMEETING_UNTERORDNER = {
+  grossteam: 'Großteam',
+  leitung:   'Leitung',
+  kleinteam: { joerg: 'Jörg', laura: 'Laura', nadine: 'Nadine' },
+  stationaer:{ nordstern: 'Nordstern' },
+};
+// Ablageordner für ein Protokoll (d = Entwurfsdaten bzw. S): Basis aus SP_FOLDERS,
+// bei Teammeetings der Team-Unterordner; ohne Zuordnung bleibt es beim Basisordner.
+function spOrdnerFuer(d) {
+  const basis = SP_FOLDERS[d.type] || 'Protokolle';
+  if (d.type !== 'team') return basis;
+  const u = TEAMMEETING_UNTERORDNER[d.thema];
+  let unter = null;
+  if (typeof u === 'string') unter = u;
+  else if (u && d.thema === 'kleinteam') unter = u[d.kleinteamTeam] || null;
+  else if (u && d.thema === 'stationaer') unter = u[d.einrichtung || 'nordstern'] || null;
+  return unter ? basis + '/' + unter : basis;
+}
+
 // Draft management
 const DRAFT_LIST = 'Protokoll_Entwuerfe';
 let _currentDraftId = null;
@@ -2279,7 +2302,7 @@ async function executePublish() {
     const proto = document.getElementById('fProtokoll').value || '';
     const label = cfg.label + (thema ? ' – ' + thema.label : '');
     const fileName = document.getElementById('fFileName').value || `Protokoll_${datum}.txt`;
-    const spFolder = SP_FOLDERS[S.type] || 'Protokolle';
+    const spFolder = spOrdnerFuer(S);
 
     // 2. PDF generieren aus aktuellem Formularstand
     const directData = collectDraftData();
@@ -3111,7 +3134,7 @@ async function freigabeAction(itemId, newStatus) {
       const ort      = data.ort      || '';
       const proto    = data.protokoll || '';
       const fileName = data.fileName  || ('Protokoll_' + (data.datum || 'unbekannt') + '.txt');
-      const spFolder = SP_FOLDERS[data.type] || 'Protokolle';
+      const spFolder = spOrdnerFuer(data);
       let participants = []; try { participants = JSON.parse(data.participants || '[]'); } catch(e) {}
       let tops = [];         try { tops = JSON.parse(data.tops || '[]'); } catch(e) {}
 
