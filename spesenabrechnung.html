@@ -638,7 +638,7 @@ input[type=checkbox]{-webkit-appearance:checkbox!important;appearance:checkbox!i
   <button class="nav-btn"        id="nav-erfassen"    onclick="goErfassen()"><span class="ni">📷</span>Erfassen</button>
   <button class="nav-btn"        id="nav-fahrtenbuch" onclick="showScreen('fahrtenbuch')"><span class="ni">🚗</span>Fahrtenbuch</button>
   <button class="nav-btn"        id="nav-abschluss"   onclick="showScreen('abschluss')"><span class="ni">📋</span>Abschluss</button>
-  <button class="nav-btn"        id="nav-teamleiter"  onclick="showScreen('teamleiter')"><span class="ni">✅</span>Team<span class="nav-badge" id="tlBadge" style="display:none">0</span></button>
+  <button class="nav-btn"        id="nav-teamleiter"  onclick="showScreen('teamleiter')" style="display:none"><span class="ni">✅</span>Team<span class="nav-badge" id="tlBadge" style="display:none">0</span></button>
 </div>
 </div><!-- /app-shell -->
 </div><!-- /appScreen -->
@@ -839,6 +839,14 @@ let _currentReviewId = null;     // für TL-Review-Sheet
 let _uploadedPhotos = [];        // { name, dataUrl, uploaded }
 let _fahrtDaten = null;          // { gesamtKm, betrag, datei, klienten: [{name,km,betrag}] }
 let _isTL = false;
+let _isGF = false;  // Geschäftsführung (feste Liste)
+const GF_MAILS = ['sonja.peltz@praxisneuewege.de','markus.peltz@praxisneuewege.de'];
+// Team-Reiter nur für Teamleitungen (TL-Ambulant) und Geschäftsführung
+function darfTeamSehen() { return _isTL || _isGF; }
+function aktualisiereTeamNav() {
+  const btn = document.getElementById('nav-teamleiter');
+  if (btn) btn.style.display = darfTeamSehen() ? '' : 'none';
+}
 
 // ══════════════════════════════════════════════════════════════════
 // MSAL — 1:1 aus index.html
@@ -991,6 +999,9 @@ async function sendMail(to, cc, subject, htmlBody) {
 // M365 GROUP MEMBERS — TL & Team
 // ══════════════════════════════════════════════════════════════════
 async function loadGroupMembers() {
+  // GF-Prüfung vorab — unabhängig davon, ob die Gruppenabfrage klappt
+  _isGF = GF_MAILS.includes((currentAccount?.username || '').toLowerCase());
+  aktualisiereTeamNav();
   const token = await getToken();
   async function getGrp(name) {
     const r = await fetch(`https://graph.microsoft.com/v1.0/groups?$filter=displayName eq '${name}'&$select=id`, { headers: { Authorization: 'Bearer ' + token } });
@@ -1019,7 +1030,8 @@ async function loadGroupMembers() {
   // Populate Klient Fälle — load from SharePoint list or use static
   ladeKlientVorschlaege();
   // Show TL tab badge
-  if (_isTL) { document.getElementById('tlBadge').style.display = 'flex'; ladeTLAbrechnungen(); }
+  aktualisiereTeamNav();
+  if (darfTeamSehen()) { document.getElementById('tlBadge').style.display = 'flex'; ladeTLAbrechnungen(); }
 }
 
 async function ladeKlientVorschlaege() {
@@ -3031,6 +3043,8 @@ function goErfassen() {
 }
 
 function showScreen(name) {
+  // Team-Ansicht nur für TL und GF (Prüfmodus per Link bleibt unberührt)
+  if (name === 'teamleiter' && !_isReviewMode && !darfTeamSehen()) name = 'home';
   ['home','erfassen','abschluss','teamleiter','fahrtenbuch'].forEach(s => {
     document.getElementById('screen-'+s).classList.toggle('active', s===name);
     document.getElementById('nav-'+s)?.classList.toggle('active', s===name);
