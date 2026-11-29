@@ -355,6 +355,7 @@ async function showApp() {
       await loadSelected(meId);
     } else {
       selected = me;
+      selected.mail = selected.mail || selected.userPrincipalName || '';
       await applySelected();
     }
 
@@ -369,7 +370,7 @@ async function showApp() {
 
 /* ── MITARBEITERLISTE (nur Teamleitungen/GF) ── */
 async function loadEmployees() {
-  let url = 'https://graph.microsoft.com/v1.0/users?$select=id,displayName,mail,jobTitle,mobilePhone,businessPhones,accountEnabled&$top=50&$filter=accountEnabled eq true';
+  let url = 'https://graph.microsoft.com/v1.0/users?$select=id,displayName,mail,userPrincipalName,jobTitle,mobilePhone,businessPhones,accountEnabled&$top=50&$filter=accountEnabled eq true';
   let users = [];
   while (url) {
     const r = await graph(url);
@@ -379,8 +380,12 @@ async function loadEmployees() {
     url = d['@odata.nextLink'] || null;
   }
   const SERVICE_NAMES = ['canva', 'spesen', 'rechnung', 'krankmeldung', 'fax', 'nordstern'];
+  // Neue Konten haben in Graph oft noch kein „mail“ (Postfach wird erst nach
+  // Lizenzzuweisung eingerichtet) → Adresse dann aus dem Anmeldenamen (UPN) nehmen
+  users.forEach(u => { u.mail = u.mail || u.userPrincipalName || ''; });
   employees = users.filter(u => {
     if (!u.mail || !u.displayName) return false;
+    if (u.mail.toLowerCase().includes('#ext#')) return false;
     if (u.displayName.startsWith('On-Premises')) return false;
     if (!u.mail.toLowerCase().endsWith('@praxisneuewege.de')) return false;
     const lc = u.displayName.toLowerCase();
@@ -399,13 +404,15 @@ async function onEmployeeChange(id) {
 
 async function loadSelected(id) {
   if (id === meId) {
-    const r = await graph('/me?$select=id,mail,displayName,jobTitle,mobilePhone,businessPhones');
+    const r = await graph('/me?$select=id,mail,userPrincipalName,displayName,jobTitle,mobilePhone,businessPhones');
     selected = await r.json();
+    selected.mail = selected.mail || selected.userPrincipalName || '';
   } else {
     selected = employees.find(u => u.id === id) || null;
     if (!selected) {
-      const r = await graph(`/users/${id}?$select=id,displayName,mail,jobTitle,mobilePhone,businessPhones`);
+      const r = await graph(`/users/${id}?$select=id,displayName,mail,userPrincipalName,jobTitle,mobilePhone,businessPhones`);
       selected = await r.json();
+      selected.mail = selected.mail || selected.userPrincipalName || '';
     }
   }
   await applySelected();
