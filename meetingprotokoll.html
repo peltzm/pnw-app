@@ -871,6 +871,15 @@ function spOrdnerFuer(d) {
   else if (u && d.thema === 'stationaer') unter = u[d.einrichtung || 'nordstern'] || null;
   return unter ? basis + '/' + unter : basis;
 }
+// Anzeige des Ablageorts — immer aus demselben Pfad, unter dem auch gespeichert wird
+function ablageText(d) {
+  if (!d || !d.type) return '—';
+  return 'Intranet › ' + spOrdnerFuer(d).split('/').join(' › ');
+}
+function ablageAnzeigeAktualisieren() {
+  const t = ablageText(S);
+  ['spPath', 'tInfoSP'].forEach(id => { const el = document.getElementById(id); if (el) el.textContent = t; });
+}
 
 // Draft management
 const DRAFT_LIST = 'Protokoll_Entwuerfe';
@@ -1493,7 +1502,7 @@ function selectThema(type, themaKey, el) {
   if (infoCard) infoCard.style.display = '';
   document.getElementById('tInfoTyp').textContent   = cfg.label + ' · ' + thema.label;
   document.getElementById('tInfoTeiln').textContent = '— (wird geladen)';
-  document.getElementById('tInfoSP').textContent    = cfg.sp;
+  ablageAnzeigeAktualisieren();
   document.getElementById('tInfoTL').textContent    = cfg.tl;
   // Update mail/filename
   const d = document.getElementById('fDatum')?.value || new Date().toISOString().slice(0,10);
@@ -1507,14 +1516,14 @@ function selectThema(type, themaKey, el) {
     S.einrichtung = 'nordstern';
     const einrList = (S.type === 'konferenz') ? EINRICHTUNGEN_KONFERENZ : EINRICHTUNGEN;
     const einr = einrList.find(e => e.key === 'nordstern');
-    document.getElementById('spPath').textContent = einr.sp;
+    ablageAnzeigeAktualisieren();
     const _n1 = new Date(); const _y1 = String(_n1.getFullYear()).slice(-2); const _m1 = String(_n1.getMonth()+1).padStart(2,'0');
     const _f1 = (cfg.label+' '+einr.label).replace(/[^a-zA-Z0-9äöüÄÖÜß]/g,'_')+'_'+_y1+_m1+'.pdf';
     document.getElementById('spFile').textContent = _f1;
     document.getElementById('fFileName').value    = _f1;
   } else {
     S.einrichtung = null;
-    document.getElementById('spPath').textContent = cfg.sp;
+    ablageAnzeigeAktualisieren();
     const _n2 = new Date(); const _y2 = String(_n2.getFullYear()).slice(-2); const _m2 = String(_n2.getMonth()+1).padStart(2,'0');
     const _f2 = label.replace(/[^a-zA-Z0-9äöüÄÖÜß]/g,'_')+'_'+_y2+_m2+'.pdf';
     document.getElementById('spFile').textContent = _f2;
@@ -1768,7 +1777,7 @@ async function onThemaChange(themaKey) {
   const d = document.getElementById('fDatum').value || new Date().toISOString().slice(0,10);
   const label = TYPES[S.type].label + ' – ' + _themaLabel;
   document.getElementById('fMailBetreff').value = `Protokoll ${label} vom ${fmtDate(d)}`;
-  document.getElementById('spPath').textContent = TYPES[S.type].sp;
+  ablageAnzeigeAktualisieren();
   document.getElementById('spFile').textContent = `Protokoll_${label.replace(/[^a-zA-Z0-9äöüÄÖÜß]/g,'_')}_${d}.pdf`;
   document.getElementById('fFileName').value    = `Protokoll_${label.replace(/[^a-zA-Z0-9äöüÄÖÜß]/g,'_')}_${d}.pdf`;
 
@@ -1848,6 +1857,7 @@ async function reloadM365() {
 
 async function onKleinteamChange(teamKey) {
   S.kleinteamTeam = teamKey || null;
+  ablageAnzeigeAktualisieren();
   if (!teamKey) { S.participants = []; renderParticipants(); applyKleinteamApproverUI(); return; }
   const team = KLEINTEAM_TEAMS.find(t => t.key === teamKey);
   if (!team) return;
@@ -1892,7 +1902,7 @@ async function onEinrichtungChange(einrKey) {
   const einr = einrList.find(e => e.key === einrKey);
   if (!einr) return;
   // Update SP path
-  document.getElementById('spPath').textContent = einr.sp;
+  ablageAnzeigeAktualisieren();
   const d = document.getElementById('fDatum')?.value || new Date().toISOString().slice(0,10);
   const cfg   = TYPES[S.type];
   const thema = cfg?.themen[S.thema];
@@ -1903,7 +1913,7 @@ async function onEinrichtungChange(einrKey) {
     const _fe = label.replace(/[^a-zA-Z0-9äöüÄÖÜß]/g,'_')+'_'+_ye+_me+'.pdf';
     document.getElementById('spFile').textContent = _fe;
     document.getElementById('fFileName').value    = _fe;
-    document.getElementById('tInfoSP').textContent = einr.sp;
+    ablageAnzeigeAktualisieren();
   }
   // Reload participants for new Einrichtung
   delete _groupCache[einrKey];
@@ -2284,7 +2294,7 @@ async function resetApproval() {
 function confirmPublish() {
   const cfg = TYPES[S.type];
   document.getElementById('mRecipCount').textContent = S.participants.length;
-  document.getElementById('mSpPath').textContent = cfg.sp;
+  document.getElementById('mSpPath').textContent = ablageText(S);
   openModal('modalPublish');
 }
 
@@ -2558,7 +2568,7 @@ function protokollHtml(data, freigeberName) {
       <div style="flex:1;"><div style="border-bottom:1px solid #aaa;height:30px;margin-bottom:4px;"></div><div style="font-size:10px;color:#888;">Freigabe TL: ${approverFull}</div></div>
       <div style="flex:1;"><div style="border-bottom:1px solid #aaa;height:30px;margin-bottom:4px;"></div><div style="font-size:10px;color:#888;">Datum der Freigabe</div></div>
     </div>
-    <p style="text-align:center;font-size:10px;color:#bbb;margin-top:1.5rem;">Erstellt mit Praxis NeueWege Meetingprotokoll-App &middot; Ablage: ${cfg?.sp||''}</p>
+    <p style="text-align:center;font-size:10px;color:#bbb;margin-top:1.5rem;">Erstellt mit Praxis NeueWege Meetingprotokoll-App &middot; Ablage: ${ablageText(data)}</p>
   </div>`;
 
   return html;
@@ -3354,7 +3364,7 @@ function buildPreview() {
         <div class="sig-block"><div class="sig-line"></div><div class="sig-label">Datum der Freigabe</div></div>
       </div>`}
       <p style="text-align:center;font-size:10px;color:var(--text-hint);margin-top:1.5rem;">
-        Erstellt mit Praxis NeueWege Meetingprotokoll-App · Ablage: ${cfg.sp}
+        Erstellt mit Praxis NeueWege Meetingprotokoll-App · Ablage: ${ablageText(S)}
       </p>
     </div>`;
 }
@@ -4132,7 +4142,7 @@ async function loadDraft(itemId, targetSection) {
       const infoCard = document.getElementById('typeInfo');
       if (infoCard) infoCard.style.display = '';
       document.getElementById('tInfoTyp').textContent   = cfg.label + ' · ' + th.label;
-      document.getElementById('tInfoSP').textContent    = cfg.sp;
+      ablageAnzeigeAktualisieren();
       document.getElementById('tInfoTL').textContent    = cfg.tl;
       document.getElementById('tInfoTeiln').textContent = S.participants.length + ' Personen';
     }
@@ -4173,7 +4183,7 @@ async function loadDraft(itemId, targetSection) {
         const _rEinrList = (S.type === 'konferenz') ? EINRICHTUNGEN_KONFERENZ : EINRICHTUNGEN;
         const _rEinr = _rThema.einrichtung ? _rEinrList.find(e => e.key === (S.einrichtung || 'nordstern')) : null;
         const _rSP = document.getElementById('spPath');
-        if (_rSP) _rSP.textContent = _rEinr ? _rEinr.sp : (_rCfg.sp || _rCfg.label);
+        if (_rSP) ablageAnzeigeAktualisieren();
       }
       // Formular ist befuellt: ab jetzt gilt dieser Stand als „unveraendert"
       _draftBaseline = _contentSig(collectDraftData());
