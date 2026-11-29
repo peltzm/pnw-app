@@ -496,7 +496,7 @@ input[type=checkbox]{-webkit-appearance:checkbox!important;appearance:checkbox!i
   <div class="btn-row">
     <button class="btn btn-primary btn-full" onclick="speicherBeleg()" id="btnSpeichern">💾 Speichern</button>
   </div>
-  <div style="text-align:center;font-size:11px;color:var(--text-hint);padding:0 16px 12px" id="spInfoText">Foto + Daten → SharePoint / Spesenbelege / <span id="spMonat">2026-06</span> / <span id="spName">—</span></div>
+  <div style="text-align:center;font-size:11px;color:var(--text-hint);padding:0 16px 12px" id="spInfoText">Foto + Daten → SharePoint / Spesenbelege / <span id="spName">—</span> / <span id="spMonat">2026-06</span></div>
 </div>
 
 <!-- ══ SCREEN: MONATSABSCHLUSS ══ -->
@@ -932,6 +932,34 @@ async function uploadFile(path, body, contentType) {
   return await r.json();
 }
 
+// ── Persönlicher Spesenordner (11/2026) ─────────────────────────────
+// Ablage: /Spesenbelege/<vorname.nachname>/<Monat>/… — eindeutig je Konto (UPN vor dem @).
+// Jeder Personenordner hat eigene Rechte (Person + TL-Ambulant + GF) und wird von der
+// Geschäftsführung per Skript angelegt. Fehlt er, wird NICHT hochgeladen — Graph würde
+// ihn sonst automatisch mit den offenen Rechten der Bibliothek anlegen.
+// Ältere Belege liegen weiter unter /Spesenbelege/<Monat>/<Initialen>/ (Pfade in FotoUrls).
+function personenOrdner(mail) {
+  const m = String(mail || currentAccount?.username || '').toLowerCase().split('@')[0];
+  return m.replace(/[^a-z0-9._-]/g, '_') || 'unbekannt';
+}
+const _ordnerOk = {};
+async function pruefePersonenOrdner(mail) {
+  const o = personenOrdner(mail);
+  if (_ordnerOk[o]) return o;
+  const { token, driveId } = await getSiteAndDrive();
+  const r = await fetch(`https://graph.microsoft.com/v1.0/drives/${driveId}/root:${CFG.spFolder}/${encodeURIComponent(o)}?$select=id`,
+    { headers: { Authorization: 'Bearer ' + token } });
+  if (r.status === 404 || r.status === 403) {
+    throw new Error(`Der persönliche Spesenordner „${o}“ ist in SharePoint noch nicht eingerichtet. Bitte der Geschäftsführung Bescheid geben – bis dahin wird nichts hochgeladen, die Eingaben bleiben erhalten.`);
+  }
+  if (!r.ok) throw new Error('Spesenordner nicht prüfbar (HTTP ' + r.status + ')');
+  _ordnerOk[o] = true;
+  return o;
+}
+function belegPfad(fn, mail) {
+  return `${CFG.spFolder}/${personenOrdner(mail)}/${_currentMonat}/${fn}`;
+}
+
 async function getFileUrl(path) {
   try {
     const { token, driveId } = await getSiteAndDrive();
@@ -1311,7 +1339,7 @@ async function openBelegSheet(id) {
       </div>
       <div class="field"><label>Händler</label><input type="text" id="edHaendler" value="${esc(b.Haendler||'')}"></div>
       <div class="field"><label>Beschreibung</label><textarea rows="2" id="edBeschreibung">${esc(b.Beschreibung||'')}</textarea></div>
-      <div style="font-size:11px;color:var(--text-hint);margin-top:4px">SharePoint: ${CFG.spFolder}/${_currentMonat}/${shortName()}/</div>`;
+      <div style="font-size:11px;color:var(--text-hint);margin-top:4px">SharePoint: ${CFG.spFolder}/${personenOrdner()}/${_currentMonat}/</div>`;
     // Klient-Vorschläge nachladen (script-Tags in innerHTML werden nicht ausgeführt)
     // Klient-Vorschläge nur laden wenn Klientenbezug aktiv
     if (b.Klient && b.Klient !== 'kein Klient') {
@@ -1637,7 +1665,8 @@ async function speicherBeleg() {
         : p.file;
       const ext = compressed.name.split('.').pop();
       const fn = `Beleg_${Date.now()}.${ext}`;
-      const path = `${CFG.spFolder}/${_currentMonat}/${shortName()}/${fn}`;
+      await pruefePersonenOrdner();
+      const path = belegPfad(fn);
       const f = await uploadFile(path, await compressed.arrayBuffer(), compressed.type || 'image/jpeg');
       // Graph API Content-URL als primäre Referenz (funktioniert mit Bearer Token)
       // Format: https://graph.microsoft.com/v1.0/drives/{driveId}/root:{path}:/content
@@ -1804,7 +1833,8 @@ async function handleFahrtUpload(input) {
       }
     } catch(e) {}
 
-    const path = `${CFG.spFolder}/${_currentMonat}/${shortName()}/${fn}`;
+    await pruefePersonenOrdner();
+    const path = belegPfad(fn);
     const uploaded = await uploadFile(path, ab, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 
     // ── Excel parsen ──────────────────────────────────────────────
@@ -1893,7 +1923,7 @@ async function handleFahrtUpload(input) {
     const betrag = Math.round(gesamtKm * 0.30 * 100) / 100;
 
     const fahrtGraphUrl = _graphDriveId
-      ? `https://graph.microsoft.com/v1.0/drives/${_graphDriveId}/root:${CFG.spFolder}/${_currentMonat}/${shortName()}/${fn}:/content`
+      ? `https://graph.microsoft.com/v1.0/drives/${_graphDriveId}/root:${belegPfad(fn)}:/content`
       : (uploaded.webUrl || '');
 
     const fd = { gesamtKm, betrag, gesamtFahrten, sonstigeKm, sonstigeFahrten,
@@ -2278,14 +2308,21 @@ async function ladeTLAbrechnungen() {
 let _tlPend = [];
 let _tlAlle = [];
 
-// Finales Genehmigungs-PDF aus SharePoint (/Spesenbelege/Genehmigt/) herunterladen
+// Finales Genehmigungs-PDF aus SharePoint herunterladen (Personenordner, sonst /Spesenbelege/Genehmigt/)
 async function downloadTLPdf(g) {
   try {
     showToast('📄 PDF wird geladen…', true);
     const { token, driveId } = await getSiteAndDrive();
     const pdfName = `Spesen_${g.fachkraft.replace(/\s+/g,'_')}_${g.monat}.pdf`;
-    const url = `https://graph.microsoft.com/v1.0/drives/${driveId}/root:${CFG.spFolder}/Genehmigt/${encodeURIComponent(pdfName)}:/content`;
-    const r = await fetch(url, { headers: { Authorization: 'Bearer ' + token } });
+    // Neu: im Personenordner; ältere Genehmigungen liegen in /Genehmigt
+    const orte = [];
+    if (g.mail) orte.push(`${CFG.spFolder}/${encodeURIComponent(personenOrdner(g.mail))}/Genehmigt`);
+    orte.push(`${CFG.spFolder}/Genehmigt`);
+    let r = null;
+    for (const ort of orte) {
+      r = await fetch(`https://graph.microsoft.com/v1.0/drives/${driveId}/root:${ort}/${encodeURIComponent(pdfName)}:/content`, { headers: { Authorization: 'Bearer ' + token } });
+      if (r.ok) break;
+    }
     if (!r.ok) throw new Error(`PDF nicht gefunden (HTTP ${r.status}) — ${pdfName}`);
     const blob = await r.blob();
     const a = document.createElement('a');
@@ -2351,7 +2388,14 @@ async function genehmigen(g) {
       setStatus('tlStatus', 'uploading', msg));
     // 3. PDF nach SharePoint hochladen
     setStatus('tlStatus', 'uploading', '☁️ PDF wird in SharePoint gespeichert…');
-    const pdfPath = `${CFG.spFolder}/Genehmigt/${pdfName}`;
+    // Ablage im persönlichen Ordner der Fachkraft (sie öffnet das PDF über den Mail-Link);
+    // fehlt der Ordner, wie bisher in /Genehmigt (nur TL + GF) — die Genehmigung ist da schon gebucht.
+    const _fkOrdnerMail = g.mail || g.belege?.[0]?.Fachkraft_Mail || '';
+    let pdfPath = `${CFG.spFolder}/Genehmigt/${pdfName}`;
+    if (_fkOrdnerMail) {
+      try { await pruefePersonenOrdner(_fkOrdnerMail); pdfPath = `${CFG.spFolder}/${personenOrdner(_fkOrdnerMail)}/Genehmigt/${pdfName}`; }
+      catch(e) { console.warn('[Spesen] Personenordner fehlt – PDF in /Genehmigt:', e.message); }
+    }
     const pu = await uploadFile(pdfPath, pdfBuf, 'application/pdf');
     const pdfUrl = pu.webUrl || '';
     // 4. E-Mail senden
@@ -2947,7 +2991,8 @@ async function addPhotoToExisting(belegId) {
     const file = this.files[0]; if (!file) return;
     try {
       const fn = `Beleg_${Date.now()}_${file.name}`;
-      const path = `${CFG.spFolder}/${_currentMonat}/${shortName()}/${fn}`;
+      await pruefePersonenOrdner();
+      const path = belegPfad(fn);
       const uf = await uploadFile(path, await file.arrayBuffer(), file.type || 'image/jpeg');
       // Update list item
       const token = await getToken();
@@ -3353,8 +3398,7 @@ async function showApp() {
   document.getElementById('userBadge').style.display = 'flex';
   document.getElementById('userName').textContent = currentAccount?.name || currentAccount?.username || '';
   document.getElementById('fDatum').value = new Date().toISOString().slice(0,10);
-  const sn = shortName();
-  document.getElementById('spName').textContent = sn;
+  document.getElementById('spName').textContent = personenOrdner();
   document.getElementById('spMonat').textContent = _currentMonat;
   _groupLoadPromise = loadGroupMembers();
   _groupLoadPromise.catch(e => console.warn('Group load failed:', e));
