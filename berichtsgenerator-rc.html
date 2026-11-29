@@ -598,7 +598,7 @@ async function pruefeAufNeueVersion() {
   }
 }
 
-const APP_VERSION = 'RC-7e79fb7'; // Release Candidate fuer index.html: Beta + Prod-Fixes + PDF-Workflow
+const APP_VERSION = 'RC-20b0861'; // Release Candidate fuer index.html: Beta + Prod-Fixes + PDF-Workflow
 
 let msalInstance = null;
 let currentAccount = null;
@@ -1852,86 +1852,18 @@ async function _anhangAlsBilder() {
   return out;
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
- * BERICHTSABLAGE ÜBER DEN WORKER (Phase 2 SharePoint-Rechte, 11/2026)
- *
- * PDFs werden über den Worker-Endpunkt /api/bericht-datei abgelegt. Der Worker
- * schreibt mit einer eigenen App-Berechtigung (Sites.Selected) — Fachkräfte
- * brauchen dadurch kein eigenes Schreib-/Leserecht auf den Berichtsordner.
- * Übergang: ist der Worker nicht erreichbar oder noch nicht eingerichtet, wird
- * wie bisher direkt per Graph mit dem Konto der angemeldeten Person abgelegt.
- * ═══════════════════════════════════════════════════════════════════════ */
-function _berichtQuery(name, extra) {
-  const p = new URLSearchParams({ ordner: CONFIG.outputFolder.replace(/^\//, '') });
-  if (name) p.set('name', name);
-  if (extra) Object.entries(extra).forEach(([k, v]) => p.set(k, v));
-  return p.toString();
-}
-async function _berichtWorker(query, opts = {}) {
-  const apiToken = await getApiToken();
-  if (!apiToken) throw new Error('kein API-Token');
-  const headers = Object.assign({ Authorization: 'Bearer ' + apiToken }, opts.headers || {});
-  if (opts.mitGraph) { const g = await getToken(); if (g) headers['X-Graph-Token'] = g; }
-  return fetch(CONFIG.workerUrl + '/api/bericht-datei?' + query, { method: opts.method || 'GET', headers, body: opts.body });
-}
-async function _berichtGraphUrl(name) {
-  const { driveId } = await getSiteAndDrive();
-  return `https://graph.microsoft.com/v1.0/drives/${driveId}/root:${CONFIG.outputFolder}` + (name ? '/' + encodeURIComponent(name) : '');
-}
-
-// PDF ablegen (überschreibt) — erst Worker, sonst direkt per Graph
-async function berichtDateiHochladen(name, bytes) {
-  let wFehler = '';
-  try {
-    const r = await _berichtWorker(_berichtQuery(name), { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: bytes });
-    if (r.ok) return await r.json();
-    wFehler = (await r.json().catch(() => ({}))).error || ('HTTP ' + r.status);
-  } catch(e) { wFehler = e.message; }
-  console.warn('[Ablage] Worker nicht möglich (' + wFehler + ') — direkter Graph-Upload');
-  const token = await getToken();
-  const resp = await fetch((await _berichtGraphUrl(name)) + ':/content',
-    { method: 'PUT', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/pdf' }, body: bytes });
+// PDF per Graph in den Ausgabeordner schreiben (ueberschreibt)
+async function pdfHochladen(driveId, token, name, bytes) {
+  const resp = await fetch(
+    `https://graph.microsoft.com/v1.0/drives/${driveId}/root:${CONFIG.outputFolder}/${encodeURIComponent(name)}:/content`,
+    { method: 'PUT', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/pdf' }, body: bytes }
+  );
   if (!resp.ok) {
     let msg = 'PDF-Upload fehlgeschlagen';
     try { msg = (await resp.json()).error?.message || msg; } catch(e) {}
-    throw new Error(msg + (wFehler ? ' (Worker: ' + wFehler + ')' : ''));
+    throw new Error(msg);
   }
   return await resp.json();
-}
-
-// SharePoint-Link einer Datei (name) bzw. des Berichtsordners (name leer); '' wenn nicht ermittelbar
-async function berichtDateiLink(name) {
-  try {
-    const r = await _berichtWorker(_berichtQuery(name, { meta: '1' }));
-    if (r.ok) return (await r.json()).webUrl || '';
-    if (r.status === 404) return '';
-  } catch(e) { /* Fallback unten */ }
-  try {
-    const token = await getToken();
-    const r = await fetch(await _berichtGraphUrl(name), { headers: { Authorization: 'Bearer ' + token } });
-    if (r.ok) return (await r.json()).webUrl || '';
-  } catch(e) { /* Link bleibt leer */ }
-  return '';
-}
-
-// Dateiinhalt laden (nur Teamleitung/GF) — Uint8Array oder null
-async function berichtDateiLaden(name) {
-  try {
-    const r = await _berichtWorker(_berichtQuery(name), { mitGraph: true });
-    if (r.ok) return new Uint8Array(await r.arrayBuffer());
-    if (r.status === 404) return null;
-  } catch(e) { /* Fallback unten */ }
-  try {
-    const token = await getToken();
-    const r = await fetch((await _berichtGraphUrl(name)) + ':/content', { headers: { Authorization: 'Bearer ' + token } });
-    if (r.ok) return new Uint8Array(await r.arrayBuffer());
-  } catch(e) { /* nicht ladbar */ }
-  return null;
-}
-
-// Bisherige Signatur bleibt für die Aufrufer erhalten (driveId/token werden nicht mehr gebraucht)
-async function pdfHochladen(driveId, token, name, bytes) {
-  return berichtDateiHochladen(name, bytes);
 }
 
 // ─── DOWNLOAD LOKAL ───────────────────────────────────────────────────────────
@@ -3529,8 +3461,27 @@ async function sendApprovalEmail(listItemId, data, filename) {
 
   // Direktlink zum hochgeladenen Dokument + Link zum Ordner per Graph ermitteln.
   // Fallback jeweils: Site-URL.
-  let docUrl = await berichtDateiLink(filename);
-  let folderUrl = await berichtDateiLink('');
+  let docUrl = '';
+  let folderUrl = '';
+  try {
+    const { driveId } = await getSiteAndDrive();
+    const fileResp = await fetch(
+      `https://graph.microsoft.com/v1.0/drives/${driveId}/root:${CONFIG.outputFolder}/${encodeURIComponent(filename)}`,
+      { headers: { Authorization: 'Bearer ' + token } }
+    );
+    if (fileResp.ok) {
+      const f = await fileResp.json();
+      docUrl = f.webUrl || '';
+    }
+    const folderResp = await fetch(
+      `https://graph.microsoft.com/v1.0/drives/${driveId}/root:${CONFIG.outputFolder}`,
+      { headers: { Authorization: 'Bearer ' + token } }
+    );
+    if (folderResp.ok) {
+      const fo = await folderResp.json();
+      folderUrl = fo.webUrl || '';
+    }
+  } catch(e) { /* Fallbacks unten */ }
   if (!docUrl) docUrl = folderUrl || CONFIG.siteUrl;
   if (!folderUrl) folderUrl = CONFIG.siteUrl;
   
@@ -3609,7 +3560,14 @@ async function sendCompletionEmail(token, driveId, pdfName, data) {
   const nachname = data.Kind_Familienname || 'Unbekannt';
   const kind = `${data.Kind_Vorname || ''} ${data.Kind_Familienname || ''}`.trim() || 'Unbekannt';
   // webUrl des finalen PDFs per Graph ermitteln
-  const pdfUrl = await berichtDateiLink(pdfName);   // leer → Dateiname wird trotzdem genannt
+  let pdfUrl = '';
+  try {
+    const r = await fetch(
+      `https://graph.microsoft.com/v1.0/drives/${driveId}/root:${CONFIG.outputFolder}/${encodeURIComponent(pdfName)}`,
+      { headers: { Authorization: 'Bearer ' + token } }
+    );
+    if (r.ok) { const f = await r.json(); pdfUrl = f.webUrl || ''; }
+  } catch(e) { /* Link bleibt leer, Dateiname wird trotzdem genannt */ }
   const mail = {
     message: {
       subject: `[RC] ${berichtstyp} ${nachname} ist fertiggestellt`,
@@ -3678,8 +3636,11 @@ async function approveReport(opts) {
     if (!_anhangPDF && data._anhangName) {
       try {
         const anhangName = berichtsDateiname(data).replace(/\.pdf$/, '') + '_Anhang.pdf';
-        const buf = await berichtDateiLaden(anhangName);
-        if (buf) {
+        const r = await fetch(
+          `https://graph.microsoft.com/v1.0/drives/${driveId}/root:${CONFIG.outputFolder}/${encodeURIComponent(anhangName)}:/content`,
+          { headers: { Authorization: 'Bearer ' + token } });
+        if (r.ok) {
+          const buf = new Uint8Array(await r.arrayBuffer());
           let bin = ''; for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
           _anhangPDF = { name: data._anhangName, base64: btoa(bin), size: buf.length, titel: data._anhangTitel || '' };
         }
@@ -4326,9 +4287,27 @@ async function tlFreigebenAnSonja() {
     const sonjaMail = 'sonja.peltz@praxisneuewege.de';
 
     // Dokument- und Ordner-Links aus SharePoint ermitteln
-    const docxName = berichtsDateiname(data, currentVersion || 1);   // (Name historisch: zeigt auf das PDF dieser Version)
-    let docUrl = await berichtDateiLink(docxName);
-    let folderUrl = await berichtDateiLink('');
+    let docUrl = '', folderUrl = '';
+    try {
+      const { driveId } = await getSiteAndDrive();
+      const _datum = data.Datum_Unterschrift || '';
+      const _jj = _datum.length >= 4 ? _datum.substring(2,4) : '00';
+      const _mm = _datum.length >= 7 ? _datum.substring(5,7) : '00';
+      const _nach = sanitizeFileName(data.Kind_Familienname) || 'Unbekannt';
+      const _vor2 = (sanitizeFileName(data.Kind_Vorname) || 'X').substring(0,2);
+      const _prefix = {verlauf:'VB', abschluss:'AB', clearing:'CL', stationaer:'VB-S', monat:'MB'}[currentBerichtstyp] || 'VB';
+      const docxName = berichtsDateiname(data, currentVersion || 1);   // (Name historisch: zeigt jetzt auf das PDF dieser Version)
+      const fileResp = await fetch(
+        `https://graph.microsoft.com/v1.0/drives/${driveId}/root:${CONFIG.outputFolder}/${encodeURIComponent(docxName)}`,
+        { headers: { Authorization: 'Bearer ' + token } }
+      );
+      if (fileResp.ok) { const f = await fileResp.json(); docUrl = f.webUrl || ''; }
+      const folderResp = await fetch(
+        `https://graph.microsoft.com/v1.0/drives/${driveId}/root:${CONFIG.outputFolder}`,
+        { headers: { Authorization: 'Bearer ' + token } }
+      );
+      if (folderResp.ok) { const fo = await folderResp.json(); folderUrl = fo.webUrl || ''; }
+    } catch(e) { /* Fallback: Links bleiben leer */ }
     if (!docUrl) docUrl = folderUrl || CONFIG.siteUrl;
     if (!folderUrl) folderUrl = CONFIG.siteUrl;
 
@@ -5846,7 +5825,11 @@ async function uploadAnhangToSharePoint(driveId, token, baseDocxName) {
   if (!_anhangPDF) return null;
   const anhangName = baseDocxName.replace(/(_v\d+)?\.(docx|pdf)$/, '') + '_Anhang.pdf';
   const bytes = Uint8Array.from(atob(_anhangPDF.base64), c => c.charCodeAt(0));
-  await berichtDateiHochladen(anhangName, bytes);
+  const resp = await fetch(
+    `https://graph.microsoft.com/v1.0/drives/${driveId}/root:${CONFIG.outputFolder}/${encodeURIComponent(anhangName)}:/content`,
+    { method: 'PUT', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/pdf' }, body: bytes }
+  );
+  if (!resp.ok) throw new Error('Anhang-Upload fehlgeschlagen: ' + resp.status);
   return anhangName;
 }
 

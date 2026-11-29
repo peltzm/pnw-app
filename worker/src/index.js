@@ -100,7 +100,7 @@ const ALLOWED_ORIGINS = [
 const CACHE_TTL_MIN = 10;
 
 // Bei jeder Worker-Änderung hochzählen — /api/health zeigt damit, ob der Deploy angekommen ist
-const WORKER_VERSION = "2026-11-29.1 (bericht-datei)";
+const WORKER_VERSION = "2026-11-28.7 (nordstern-schalten)";
 // OP-Abgleich: Rechnungen mit Datum vor diesem Stichtag gelten als Altbestand
 const OP_STICHTAG = "2026-01-01";
 
@@ -2237,159 +2237,6 @@ async function buildScorecardFinanzen(env, monatIso) {
   };
 }
 
-
-// ═══════════════════════════════════════════════════════════════
-// Berichtsablage über App-Berechtigung (Phase 2 SharePoint-Rechte, 11/2026)
-//
-// Fachkräfte laden die Berichts-PDFs nicht mehr mit ihrem eigenen Konto in
-// SharePoint hoch, sondern über diesen Worker. Der Worker meldet sich mit einer
-// eigenen App-Registrierung an (Client Credentials, Graph-Berechtigung
-// Sites.Selected, Schreibrecht nur auf die Intranet-Site). Damit brauchen
-// Mitarbeitende KEIN Schreib-/Leserecht mehr auf den Ordner /Verlaufsberichte.
-//
-// Secrets (Cloudflare → Settings → Variables and Secrets, Typ "Secret"):
-//   SP_CLIENT_ID      Anwendungs-ID der App "PNW Worker SharePoint"
-//   SP_CLIENT_SECRET  geheimer Clientschlüssel dieser App
-// Fehlen sie, antwortet der Endpunkt mit 501 — die App fällt dann auf den
-// bisherigen direkten Graph-Upload zurück (Übergangsphase).
-//
-// Rechte:
-//   Hochladen (POST)            jedes Konto der Organisation (wie bisher)
-//   Link ermitteln (GET meta=1) jedes Konto der Organisation (nur webUrl)
-//   Inhalt lesen (GET)          nur Teamleitungen (TL-Ambulant) und GF
-// ═══════════════════════════════════════════════════════════════
-const SP_HOST = "praxisneuewegesonjapeltz978.sharepoint.com";
-const BERICHT_ORDNER = ["Verlaufsberichte", "Verlaufsberichte_Beta"];
-const BERICHT_LESE_GRUPPEN = ["TL-Ambulant", "GF"];
-const BERICHT_NAME_RE = /^[^\/\\:*?"<>|#%\u0000-\u001f]{1,200}\.pdf$/i;
-const BERICHT_MAX_BYTES = 50 * 1024 * 1024;
-
-let spAppToken = { token: null, exp: 0 };
-let spDriveId = null;
-
-async function spAppTokenHolen(env) {
-  if (!env.SP_CLIENT_ID || !env.SP_CLIENT_SECRET) return null;
-  if (spAppToken.token && Date.now() < spAppToken.exp - 120000) return spAppToken.token;
-  const body = new URLSearchParams({
-    client_id: env.SP_CLIENT_ID,
-    client_secret: env.SP_CLIENT_SECRET,
-    scope: "https://graph.microsoft.com/.default",
-    grant_type: "client_credentials",
-  });
-  const r = await fetch(`https://login.microsoftonline.com/${TENANT_ID}/oauth2/v2.0/token`, {
-    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body,
-  });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok || !d.access_token) throw new Error(`App-Anmeldung fehlgeschlagen: ${d.error_description || d.error || r.status}`);
-  spAppToken = { token: d.access_token, exp: Date.now() + (d.expires_in || 3600) * 1000 };
-  return spAppToken.token;
-}
-
-async function spDriveIdHolen(token) {
-  if (spDriveId) return spDriveId;
-  const site = await fetch(`https://graph.microsoft.com/v1.0/sites/${SP_HOST}:/?$select=id`, { headers: { Authorization: `Bearer ${token}` } });
-  if (!site.ok) throw new Error(`Site nicht erreichbar (${site.status})`);
-  const siteId = (await site.json()).id;
-  const dr = await fetch(`https://graph.microsoft.com/v1.0/sites/${siteId}/drives?$select=id,name,webUrl`, { headers: { Authorization: `Bearer ${token}` } });
-  if (!dr.ok) throw new Error(`Bibliotheken nicht lesbar (${dr.status})`);
-  const drives = (await dr.json()).value || [];
-  const d = drives.find((x) => /\/Freigegebene%20Dokumente$|\/Freigegebene Dokumente$|\/Shared%20Documents$/i.test(x.webUrl || ""))
-         || drives.find((x) => ["Documents", "Dokumente", "Freigegebene Dokumente"].includes(x.name));
-  if (!d) throw new Error("Dokumentenbibliothek nicht gefunden");
-  spDriveId = d.id;
-  return spDriveId;
-}
-
-function berichtPfad(ordner, name) {
-  const teile = [ordner];
-  if (name) teile.push(name);
-  return teile.map(encodeURIComponent).join("/");
-}
-
-async function berichtDatei(request, env, url, origin) {
-  const auth = await validateEntraToken(request.headers.get("Authorization"));
-  if (!auth.ok) return json({ error: auth.error }, 401, origin);
-  const caller = (auth.upn || "").trim().toLowerCase();
-  if (!caller.endsWith(`@${MAIL_DOMAIN}`)) return json({ error: "Konto gehört nicht zur Organisation" }, 403, origin);
-
-  const ordner = url.searchParams.get("ordner") || "";
-  const name = url.searchParams.get("name") || "";
-  if (!BERICHT_ORDNER.includes(ordner)) return json({ error: "Unzulässiger Ordner" }, 400, origin);
-  if (name && !BERICHT_NAME_RE.test(name)) return json({ error: "Unzulässiger Dateiname" }, 400, origin);
-
-  let token;
-  try { token = await spAppTokenHolen(env); }
-  catch (e) { return json({ error: e.message }, 502, origin); }
-  if (!token) return json({ error: "Ablage über Worker nicht eingerichtet (SP_CLIENT_ID/SP_CLIENT_SECRET fehlen)" }, 501, origin);
-
-  let driveId;
-  try { driveId = await spDriveIdHolen(token); }
-  catch (e) { return json({ error: e.message }, 502, origin); }
-  const basis = `https://graph.microsoft.com/v1.0/drives/${driveId}/root:/${berichtPfad(ordner, name)}`;
-
-  // ── Hochladen ─────────────────────────────────────────────────
-  if (request.method === "POST") {
-    if (!name) return json({ error: "Dateiname fehlt" }, 400, origin);
-    const bytes = new Uint8Array(await request.arrayBuffer());
-    if (!bytes.length) return json({ error: "Leere Datei" }, 400, origin);
-    if (bytes.length > BERICHT_MAX_BYTES) return json({ error: "Datei größer als 50 MB" }, 413, origin);
-    if (!(bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46)) return json({ error: "Keine PDF-Datei" }, 400, origin);
-    let r;
-    if (bytes.length <= 4 * 1024 * 1024) {
-      r = await fetch(`${basis}:/content?@microsoft.graph.conflictBehavior=replace`, {
-        method: "PUT", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/pdf" }, body: bytes,
-      });
-    } else {
-      // Große Anhänge: Upload-Session in Blöcken (Vielfaches von 320 KiB)
-      const s = await fetch(`${basis}:/createUploadSession`, {
-        method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ item: { "@microsoft.graph.conflictBehavior": "replace" } }),
-      });
-      if (!s.ok) return json({ error: `Upload-Session fehlgeschlagen (${s.status})` }, 502, origin);
-      const uploadUrl = (await s.json()).uploadUrl;
-      const block = 320 * 1024 * 16;
-      for (let pos = 0; pos < bytes.length; pos += block) {
-        const teil = bytes.subarray(pos, Math.min(pos + block, bytes.length));
-        r = await fetch(uploadUrl, {
-          method: "PUT",
-          headers: { "Content-Length": String(teil.length), "Content-Range": `bytes ${pos}-${pos + teil.length - 1}/${bytes.length}` },
-          body: teil,
-        });
-        if (!r.ok && r.status !== 202) break;
-      }
-    }
-    if (!r.ok) {
-      let m = `Upload fehlgeschlagen (${r.status})`;
-      try { m = (await r.json()).error?.message || m; } catch {}
-      return json({ error: m }, 502, origin);
-    }
-    const it = await r.json().catch(() => ({}));
-    console.log(`[bericht-datei] ${caller} → ${ordner}/${name} (${bytes.length} B)`);
-    return json({ ok: true, name: it.name || name, webUrl: it.webUrl || "", id: it.id || "" }, 200, origin);
-  }
-
-  // ── Link ermitteln (Datei oder Ordner) ─────────────────────────
-  if (url.searchParams.get("meta") === "1") {
-    const r = await fetch(`${basis}?$select=name,webUrl,size,lastModifiedDateTime`, { headers: { Authorization: `Bearer ${token}` } });
-    if (r.status === 404) return json({ error: "Nicht gefunden" }, 404, origin);
-    if (!r.ok) return json({ error: `Graph ${r.status}` }, 502, origin);
-    const it = await r.json();
-    return json({ name: it.name, webUrl: it.webUrl, size: it.size, geaendert: it.lastModifiedDateTime }, 200, origin);
-  }
-
-  // ── Inhalt lesen: nur Teamleitungen und GF ─────────────────────
-  if (!name) return json({ error: "Dateiname fehlt" }, 400, origin);
-  const z = await appZugriff(request, caller, BERICHT_LESE_GRUPPEN, "/api/bericht-datei");
-  if (!z.ok) return json({ error: z.status === 403 ? "Berichte lesen dürfen nur Teamleitungen und Geschäftsführung" : z.error }, z.status, origin);
-  const r = await fetch(`${basis}:/content`, { headers: { Authorization: `Bearer ${token}` } });
-  if (r.status === 404) return json({ error: "Nicht gefunden" }, 404, origin);
-  if (!r.ok) return json({ error: `Graph ${r.status}` }, 502, origin);
-  return new Response(r.body, {
-    status: 200,
-    headers: { "Content-Type": "application/pdf", "Cache-Control": "private, no-store", ...corsHeaders(origin) },
-  });
-}
-
 // ═══════════════════════════════════════════════════════════════
 // HTTP-Handling
 // ═══════════════════════════════════════════════════════════════
@@ -4515,11 +4362,6 @@ export default {
       } catch (e) {
         return json({ error: e.message }, e.status || 502, origin);
       }
-    }
-
-    // ── Berichtsablage über App-Berechtigung (Phase 2) ────────────────
-    if (url.pathname === "/api/bericht-datei" && (request.method === "GET" || request.method === "POST")) {
-      return berichtDatei(request, env, url, origin);
     }
 
     if (url.pathname === "/api/health") {
