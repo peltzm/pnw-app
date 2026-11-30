@@ -25,7 +25,7 @@
 //   SP_CLIENT_ID, SP_CERT_THUMBPRINT, SP_CERT_KEY
 // ═══════════════════════════════════════════════════════════════
 
-const WORKER_VERSION = "2026-11-30.1 (spesen-ordner)";
+const WORKER_VERSION = "2026-11-30.2 (spesen-ordner, Prinzipale vor Anlage)";
 
 const TENANT_ID = "1ac059d9-8d39-43ab-a8db-bd9197bde0f4";
 const APP_CLIENT_ID = "f7e00950-2421-43b5-b48a-447bf8e7d4b3";   // Entra-App der PNW-Apps (Benutzeranmeldung)
@@ -217,6 +217,16 @@ async function ordnerAbsichern(env, ordnerPfad, rechte) {
     info = await sp(env, "GET", `${fp}?$select=Exists,ListItemAllFields/Id,ListItemAllFields/HasUniqueRoleAssignments&$expand=ListItemAllFields`);
   } catch (e) { if (e.status !== 404) throw e; }
 
+  // Erst alle Prinzipale auflösen — schlägt etwas fehl (z. B. Konto noch nicht in SharePoint
+  // repliziert), wird kein Ordner angelegt und nichts geändert. So entsteht nie ein Ordner,
+  // der die offenen Rechte der Bibliothek erbt.
+  const g = await spGrunddaten(env);
+  const zuweisungen = [{ id: g.besitzer, rolle: g.vollzugriff }];
+  const schonGesichert = info && info.Exists && info.ListItemAllFields && info.ListItemAllFields.HasUniqueRoleAssignments;
+  if (!schonGesichert) {
+    for (const r of rechte) zuweisungen.push({ id: await prinzipalId(env, r.login), rolle: g[r.rolle] });
+  }
+
   let status = "vorhanden";
   if (!info || !info.Exists) {
     await sp(env, "POST", `/_api/web/folders/AddUsingPath(decodedurl='${pfadParam(ordnerPfad)}')`);
@@ -226,11 +236,6 @@ async function ordnerAbsichern(env, ordnerPfad, rechte) {
   if (info.ListItemAllFields && info.ListItemAllFields.HasUniqueRoleAssignments) {
     return { status, rechte: "unverändert (bereits eigene Rechte)" };
   }
-
-  // Erst alle Prinzipale auflösen — schlägt etwas fehl, bleibt der Ordner unverändert
-  const g = await spGrunddaten(env);
-  const zuweisungen = [{ id: g.besitzer, rolle: g.vollzugriff }];
-  for (const r of rechte) zuweisungen.push({ id: await prinzipalId(env, r.login), rolle: g[r.rolle] });
 
   await sp(env, "POST", `${fp}/ListItemAllFields/breakroleinheritance(copyRoleAssignments=false,clearSubscopes=true)`);
   for (const z of zuweisungen) {

@@ -675,13 +675,13 @@ const NM = (function () {
     ergebnisAnzeigen(schritte, kennwort);
   }
   // Ordner /Spesenbelege/<vorname.nachname> über den Worker anlegen; bei frisch angelegtem Konto
-  // kann SharePoint die Person erst nach kurzer Replikation auflösen → mehrere Versuche
+  // kann SharePoint die Person erst nach Replikation (oft 1–2 Min.) auflösen → bis zu 8 Versuche im Abstand von 15 s
   const SP_WORKER_URL = 'https://pnw-sharepoint.markus-3c8.workers.dev';
   async function spesenOrdnerAnlegen(upn, neuesKonto) {
     const t = await token(['api://' + CFG.clientId + '/access_as_user']);
     let letzter = '';
-    for (let v = 0; v < (neuesKonto ? 5 : 1); v++) {
-      if (v) await pause(5000);
+    for (let v = 0; v < (neuesKonto ? 8 : 1); v++) {
+      if (v) await pause(15000);
       const r = await fetch(SP_WORKER_URL + '/api/spesen-ordner', { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify({ upn }) });
       const d = await r.json().catch(() => ({}));
       if (r.ok && d.ok) return { text: d.ordner + ': ' + (d.status === 'angelegt' ? 'angelegt' : 'vorhanden') + ', Rechte ' + d.rechte, st: 'ok' };
