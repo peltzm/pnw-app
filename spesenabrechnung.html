@@ -740,6 +740,9 @@ const CFG = {
   siteUrl:     'https://praxisneuewegesonjapeltz978.sharepoint.com',
   sitePath:    '',
   spFolder:    '/Spesenbelege',
+  // Worker pnw-sharepoint: legt fehlende persönliche Spesenordner mit eigenen Rechten an
+  spWorkerUrl: 'https://pnw-sharepoint.markus-3c8.workers.dev',
+  apiScope:    'api://f7e00950-2421-43b5-b48a-447bf8e7d4b3/access_as_user',
   listName:    'Spesenbelege_Entwuerfe',
   spesen_mail: 'spesen@praxisneuewege.de',
   tlGroupName:  'TL-Ambulant',
@@ -886,6 +889,16 @@ async function getToken() {
     await msalInstance.acquireTokenRedirect({ scopes: SCOPES });
   }
 }
+// Token für die eigenen Worker (Audience api://<clientId>)
+async function getApiToken() {
+  if (!currentAccount) return null;
+  const req = { scopes: [CFG.apiScope], account: currentAccount };
+  try { return (await msalInstance.acquireTokenSilent(req)).accessToken; }
+  catch(e) {
+    try { return (await msalInstance.acquireTokenPopup(req)).accessToken; }
+    catch(e2) { console.warn('API-Token nicht erhältlich:', e2); return null; }
+  }
+}
 function showLoginError(msg) {
   const el = document.getElementById('loginError');
   el.style.display = 'block'; el.textContent = msg;
@@ -942,9 +955,10 @@ async function uploadFile(path, body, contentType) {
 
 // ── Persönlicher Spesenordner (11/2026) ─────────────────────────────
 // Ablage: /Spesenbelege/<vorname.nachname>/<Monat>/… — eindeutig je Konto (UPN vor dem @).
-// Jeder Personenordner hat eigene Rechte (Person + TL-Ambulant + GF) und wird von der
-// Geschäftsführung per Skript angelegt. Fehlt er, wird NICHT hochgeladen — Graph würde
-// ihn sonst automatisch mit den offenen Rechten der Bibliothek anlegen.
+// Jeder Personenordner hat eigene Rechte (Person + TL-Ambulant + GF). Fehlt der eigene
+// Ordner, legt ihn der Worker pnw-sharepoint an (setzt die Rechte serverseitig). Klappt das
+// nicht, wird NICHT hochgeladen — Graph würde den Ordner sonst automatisch mit den offenen
+// Rechten der Bibliothek anlegen.
 // Ältere Belege liegen weiter unter /Spesenbelege/<Monat>/<Initialen>/ (Pfade in FotoUrls).
 function personenOrdner(mail) {
   const m = String(mail || currentAccount?.username || '').toLowerCase().split('@')[0];
@@ -958,7 +972,29 @@ async function pruefePersonenOrdner(mail) {
   const r = await fetch(`https://graph.microsoft.com/v1.0/drives/${driveId}/root:${CFG.spFolder}/${encodeURIComponent(o)}?$select=id`,
     { headers: { Authorization: 'Bearer ' + token } });
   if (r.status === 404 || r.status === 403) {
-    throw new Error(`Der persönliche Spesenordner „${o}“ ist in SharePoint noch nicht eingerichtet. Bitte der Geschäftsführung Bescheid geben – bis dahin wird nichts hochgeladen, die Eingaben bleiben erhalten.`);
+    // Eigenen Ordner automatisch anlegen lassen (Worker setzt die Rechte: Person + TL + GF).
+    // Für fremde Ordner (z. B. TL bei der Genehmigung) wird nichts angelegt.
+    const eigener = !mail || String(mail).toLowerCase() === String(currentAccount?.username || '').toLowerCase();
+    let grund = '';
+    if (eigener) {
+      try {
+        const apiToken = await getApiToken();
+        if (apiToken) {
+          const w = await fetch(CFG.spWorkerUrl + '/api/spesen-ordner', {
+            method: 'POST', headers: { Authorization: 'Bearer ' + apiToken, 'Content-Type': 'application/json' }, body: '{}'
+          });
+          const d = await w.json().catch(() => ({}));
+          if (w.ok && d.ok) {
+            console.log('[Spesen] Persönlicher Ordner', d.ordner, d.status, '– Rechte', d.rechte);
+            _ordnerOk[o] = true;
+            return o;
+          }
+          grund = d.error || ('HTTP ' + w.status);
+        } else { grund = 'kein Token'; }
+      } catch(e) { grund = e.message; }
+      console.warn('[Spesen] Automatisches Anlegen des Ordners fehlgeschlagen:', grund);
+    }
+    throw new Error(`Der persönliche Spesenordner „${o}“ ist in SharePoint noch nicht eingerichtet${grund ? ' und konnte nicht automatisch angelegt werden' : ''}. Bitte der Geschäftsführung Bescheid geben – bis dahin wird nichts hochgeladen, die Eingaben bleiben erhalten.`);
   }
   if (!r.ok) throw new Error('Spesenordner nicht prüfbar (HTTP ' + r.status + ')');
   _ordnerOk[o] = true;

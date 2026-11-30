@@ -1,0 +1,11 @@
+name = "pnw-sharepoint"
+main = "src/index.js"
+compatibility_date = "2026-07-01"
+workers_dev = true
+
+# Eigener Worker NUR für SharePoint-Rechteverwaltung (getrennt vom Kilanka-Proxy).
+# Secrets in Cloudflare (Settings → Variables and Secrets, Typ „Secret“), erzeugt von
+# scripts/einrichten-sharepoint-worker.ps1:
+#   SP_CLIENT_ID        Anwendungs-ID der App „PNW SharePoint Worker“
+#   SP_CERT_THUMBPRINT  x5t des Zertifikats (SHA-1, base64url)
+#   SP_CERT_KEY         privater Schlüssel (PKCS#8, PEM)
