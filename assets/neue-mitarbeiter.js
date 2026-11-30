@@ -662,6 +662,9 @@ const NM = (function () {
         if (pl.mgr && !pl.mgr.fehlt) { const r = await ga('PUT', '/users/' + userId + '/manager/$ref', { '@odata.id': 'https://graph.microsoft.com/v1.0/users/' + pl.mgr.id }); ok('Vorgesetzte(r)', r.ok ? pl.mgr.name : gaFehlerKurz(r), r.ok ? 'ok' : 'fehler'); }
         else ok('Vorgesetzte(r)', 'nicht gefunden – bitte später setzen', 'manuell');
       }
+      // Persönlicher Spesenordner in SharePoint (Worker pnw-sharepoint, mit eigenen Rechten)
+      try { const so = await spesenOrdnerAnlegen(ein.upn, !!kennwort); ok('Spesenordner', so.text, so.st); }
+      catch (e) { ok('Spesenordner', e.message + ' – legt die Spesen-App beim ersten Öffnen an', 'manuell'); }
       // Ergebnis merken (UPN + Status)
       try { await speichereKonto(x, ein.upn); ok('Gespeichert', 'Status „M365-Konto angelegt“'); } catch (e) { ok('Gespeichert', 'Status nicht gespeichert: ' + e.message, 'fehler'); }
     } catch (e) {
@@ -670,6 +673,23 @@ const NM = (function () {
       ok('Abbruch', e.message, 'fehler');
     }
     ergebnisAnzeigen(schritte, kennwort);
+  }
+  // Ordner /Spesenbelege/<vorname.nachname> über den Worker anlegen; bei frisch angelegtem Konto
+  // kann SharePoint die Person erst nach kurzer Replikation auflösen → mehrere Versuche
+  const SP_WORKER_URL = 'https://pnw-sharepoint.markus-3c8.workers.dev';
+  const API_SCOPE = 'api://' + CFG.clientId + '/access_as_user';
+  async function spesenOrdnerAnlegen(upn, neuesKonto) {
+    const t = await token([API_SCOPE]);
+    let letzter = '';
+    for (let v = 0; v < (neuesKonto ? 5 : 1); v++) {
+      if (v) await pause(5000);
+      const r = await fetch(SP_WORKER_URL + '/api/spesen-ordner', { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify({ upn }) });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d.ok) return { text: d.ordner + ': ' + (d.status === 'angelegt' ? 'angelegt' : 'vorhanden') + ', Rechte ' + d.rechte, st: 'ok' };
+      letzter = d.error || ('HTTP ' + r.status);
+      if (r.status === 401 || r.status === 403 || r.status === 400 || r.status === 501) break;
+    }
+    throw new Error('nicht angelegt (' + letzter + ')');
   }
   async function speichereKonto(x, upn) {
     try { await schreibeItem(LIST, SCHEMA, { id: x.id, upn, status: 'konto' }); }
