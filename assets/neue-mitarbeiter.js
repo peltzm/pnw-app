@@ -677,9 +677,8 @@ const NM = (function () {
   // Ordner /Spesenbelege/<vorname.nachname> über den Worker anlegen; bei frisch angelegtem Konto
   // kann SharePoint die Person erst nach kurzer Replikation auflösen → mehrere Versuche
   const SP_WORKER_URL = 'https://pnw-sharepoint.markus-3c8.workers.dev';
-  const API_SCOPE = 'api://' + CFG.clientId + '/access_as_user';
   async function spesenOrdnerAnlegen(upn, neuesKonto) {
-    const t = await token([API_SCOPE]);
+    const t = await token(['api://' + CFG.clientId + '/access_as_user']);
     let letzter = '';
     for (let v = 0; v < (neuesKonto ? 5 : 1); v++) {
       if (v) await pause(5000);
