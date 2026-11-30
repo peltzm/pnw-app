@@ -1,6 +1,6 @@
 /* ═══════════════════════════════════════════════════════════════
  * Onboarding-App · Bereich „Neue Mitarbeiter" (nur Geschäftsführung)
- * Prozess: Anlegen → Vertragspaket (PDF) → Mailentwurf mit Anlagen → Vertrag zurück → Übernahme in die Einarbeitung
+ * Prozess: Anlegen → Vertragspaket (PDF) → Mailentwurf mit Anlagen → Vertrag zurück → M365-Konto → Einrichtungsskript (Signatur, OneDrive) → Übernahme in die Einarbeitung
  * Abhängigkeiten (aus einarbeitung-beta.html): CFG, token(), graph(), graphAlle(), ladeListe(), schreibeItem(), legeListeAn(),
  *   esc(), fmtDatum(), zeigeToast(), render(), byId(), demoMode, mitarbeiterListe, currentAccount; pdfMake; NM_PDF
  * Vertragstext und Richtlinien liegen NICHT im Repo, sondern in SharePoint (Ordner „Einarbeitung-Vorlagen").
@@ -131,7 +131,7 @@ const NM = (function () {
     const b = (act, text, solid) => '<button class="btn btn-sm ' + (solid ? 'btn-solid' : 'btn-outline') + '" data-nm="' + act + ':' + x.id + '">' + text + '</button>';
     const out = [];
     if (x.status === 'plan') {
-      return '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="ea-item-desc">in der Einarbeitung</span>' + (x.mitarbeiterId && hatEigenenPlan(x.mitarbeiterId) ? b('planoeffnen', 'Plan und Freigabe', true) : b('plan', 'Einarbeitungsplan erzeugen', true)) + b('edit', 'Bearbeiten') + b('reset', 'Zurücksetzen') +
+      return '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="ea-item-desc">in der Einarbeitung</span>' + (x.mitarbeiterId && hatEigenenPlan(x.mitarbeiterId) ? b('planoeffnen', 'Plan und Freigabe', true) : b('plan', 'Einarbeitungsplan erzeugen', true)) + (x.upn ? b('einr', 'Einrichtungsskript') : '') + b('edit', 'Bearbeiten') + b('reset', 'Zurücksetzen') +
         '<button class="btn btn-sm btn-outline" style="color:var(--error);border-color:var(--error)" data-nm="del:' + x.id + '">Löschen</button></div>';
     }
     out.push(b('paket', x.status === 'entwurf' || !x.status ? 'Vertragspaket erzeugen' : 'Vertragspaket neu', x.status === 'entwurf' || !x.status));
@@ -139,6 +139,7 @@ const NM = (function () {
     if (x.status === 'versendet') out.push(b('stat-zurueck', 'Vertrag zurück erhalten', true));
     if (x.status === 'zurueck') out.push(b('konto', 'M365-Konto anlegen', true));
     if (x.status === 'konto') { out.push(b('plan', 'Einarbeitungsplan erzeugen', true)); out.push(b('konto', 'Konto prüfen')); }
+    if (x.upn && (x.status === 'konto')) out.push(b('einr', 'Einrichtungsskript'));
     out.push(b('edit', 'Bearbeiten'));
     if (x.status && x.status !== 'entwurf') out.push(b('reset', 'Zurücksetzen'));
     out.push('<button class="btn btn-sm btn-outline" style="color:var(--error);border-color:var(--error)" data-nm="del:' + x.id + '">Löschen</button>');
@@ -201,6 +202,7 @@ const NM = (function () {
         else if (act === 'reset') zuruecksetzen(id);
         else if (act === 'konto') kontoDialog(id);
         else if (act === 'plan') planDialog(id);
+        else if (act === 'einr') einrichtungDialog(id);
         else if (act === 'planoeffnen') { const x = eintrag(id); if (x && x.mitarbeiterId) planOeffnen(x.mitarbeiterId); }
         else if (act === 'del') loeschen(id);
       };
@@ -707,12 +709,246 @@ const NM = (function () {
     let h = '<table class="ea-tbl"><thead><tr><th>Schritt</th><th>Ergebnis</th></tr></thead><tbody>' + schritte.map(s => '<tr><td>' + esc(s.a) + '</td><td style="color:' + farbe[s.st] + '">' + sym[s.st] + ' ' + esc(s.b) + '</td></tr>').join('') + '</tbody></table>';
     if (kennwort) h += '<div class="ea-card" style="margin:12px 0 0;background:var(--bg)"><b>Initialkennwort (wird nur hier angezeigt und nirgends gespeichert)</b><div class="ea-link-copy" style="margin-top:6px"><code id="nmKennwort">' + esc(kennwort) + '</code><button class="btn btn-sm btn-outline" id="nmKKopie">Kopieren</button></div>' +
       '<p class="ea-item-desc" style="margin-top:6px">Beim ersten Anmelden muss ein neues Kennwort vergeben werden. Später soll die neue Mitarbeiterin ihr Kennwort über den Zugangslink selbst setzen.</p></div>';
+    if (schritte.some(s => s.a === 'Gespeichert' && s.st === 'ok')) h += '<p class="ea-item-desc" style="margin-top:10px">Nächster Schritt: In der Liste „Neue Mitarbeiter“ unter <b>Einrichtungsskript</b> das Skript für Signatur und OneDrive-Verknüpfung herunterladen (Postfach und OneDrive brauchen nach dem Anlegen oft 15–30 Minuten).</p>';
     if (schritte.some(s => s.st === 'manuell')) h += '<p class="ea-item-desc" style="margin-top:10px">Mit „!“ gekennzeichnete Schritte musst du im Microsoft Admin Center bzw. Exchange Admin Center von Hand erledigen.</p>';
     h += '<div class="dialog-actions"><button class="btn btn-solid" id="nmZu">Schließen</button></div>';
     byId2('nmInhalt').innerHTML = h; byId2('nmZu').onclick = () => { schliesse(); render(); };
     const k = byId2('nmKKopie'); if (k) k.onclick = () => { try { navigator.clipboard.writeText(kennwort); zeigeToast('Kennwort kopiert'); } catch (e) { zeigeToast('Kopieren nicht möglich', true); } };
   }
 
+
+  /* ═══ Einrichtungsskript (Outlook-Signatur „PNW“ + OneDrive-Verknüpfung) ═══
+   * Die App erzeugt pro Person ein PowerShell-Skript, das Markus auf seinem Rechner in pwsh ausführt
+   * (ExchangeOnlineManagement + PnP.PowerShell mit seinen Admin-Rechten). Die App selbst bekommt dafür
+   * keine neuen Rechte. Signatur-Daten wie in der Signatur-App (Vorlage + Liste „Signaturen_Profil“). */
+  const SIG_SITE_ID = '2d413d43-e9b6-41bd-8879-137937a86ba9';
+  const SIG_LISTE = 'Signaturen_Profil';
+  const SIG_VORLAGE = 'assets/signatur-vorlage.htm';
+  const EINR = {
+    signaturName: 'PNW',
+    ordnerBesitzer: 'sonja.peltz@praxisneuewege.de',
+    ordnerPfad: '01 Ambulant Team',
+    tenant: 'praxisneuewegesonjapeltz978',
+    pnpClientId: 'f579e45b-5754-4757-a184-8f8660079d0c',   // Entra-App „PNW PnP Rechteverwaltung“
+    adminUpn: 'markus.peltz@praxisneuewege.de',
+  };
+  let einr = null;
+
+  async function sigProfil(objectId) {
+    const r = await graph('/sites/' + SIG_SITE_ID + '/lists?$filter=displayName eq \'' + SIG_LISTE + '\'&$select=id');
+    const listId = r && r.value && r.value[0] && r.value[0].id; if (!listId) return { listId: null, item: null };
+    const items = await graphAlle('/sites/' + SIG_SITE_ID + '/lists/' + listId + '/items?expand=fields&$top=200');
+    const it = items.find(i => i.fields && i.fields.ObjectId === objectId);
+    return { listId, item: it ? { id: it.id, titel: it.fields.Titel || '', wb: it.fields.Weiterbildung || '', tel: it.fields.Telefon || '' } : null };
+  }
+  async function einrichtungDialog(id) {
+    const x = eintrag(id); if (!x || !x.upn) { zeigeToast('Erst das M365-Konto anlegen.', true); return; }
+    ensureOverlay(); byId2('nmTitel').textContent = 'Einrichtungsskript: ' + x.name;
+    byId2('nmInhalt').innerHTML = '<div class="loading-state"><div class="spinner"></div>Lade Konto und Signaturdaten …</div>';
+    byId2('nmOverlay').classList.add('open');
+    try {
+      const u = await ga('GET', '/users/' + encodeURIComponent(x.upn) + '?$select=id,displayName,mail,userPrincipalName,jobTitle,mobilePhone,businessPhones');
+      if (!u.ok) throw new Error('Konto ' + x.upn + ' nicht gefunden: ' + gaFehlerKurz(u));
+      let prof = { listId: null, item: null };
+      try { prof = await sigProfil(u.json.id); } catch (e) { /* Liste nicht lesbar: Werte aus Entra */ }
+      const vorlage = await (await fetch(SIG_VORLAGE + '?t=' + Date.now(), { cache: 'no-store' })).text();
+      einr = { x, user: u.json, prof, vorlage };
+      const p = prof.item || {};
+      const f = (fid, l, v, hinweis, ro) => '<div class="feld feld-voll"><label for="' + fid + '">' + l + '</label><input id="' + fid + '" value="' + esc(v || '') + '"' + (ro ? ' readonly' : '') + '>' + (hinweis ? '<div class="ea-item-desc">' + hinweis + '</div>' : '') + '</div>';
+      byId2('nmInhalt').innerHTML =
+        '<p class="ea-item-desc" style="margin-bottom:10px">Das Skript richtet für <b>' + esc(x.upn) + '</b> zwei Dinge ein: die Outlook-Signatur „' + EINR.signaturName + '“ (Standard für neue Mails und Antworten) und die Verknüpfung „' + esc(EINR.ordnerPfad) + '“ aus Sonjas OneDrive unter „Meine Dateien“. Du führst es auf deinem Rechner in PowerShell 7 aus, mit deinen Admin-Rechten.</p>' +
+        '<div class="form-grid">' + f('nmSName', 'Name', u.json.displayName, '', true) + f('nmSMail', 'E-Mail', u.json.mail || u.json.userPrincipalName, '', true) +
+        f('nmSPos', 'Position', p.titel || u.json.jobTitle || x.beruf) + f('nmSWb', 'Weiterbildungsabschluss (optional)', p.wb, 'Leer lassen, dann entfällt die Zeile.') +
+        f('nmSTel', 'Telefon', p.tel || u.json.mobilePhone || (u.json.businessPhones || [])[0]) + '</div>' +
+        '<div class="ea-item-desc" style="margin:8px 0 4px">Vorschau</div><div id="nmSVorschau" style="border:1px solid var(--border);border-radius:8px;padding:12px;background:#fff;overflow:auto"></div>' +
+        '<label class="chk" style="margin-top:10px;display:block"><input type="checkbox" id="nmSProfil" checked> Werte auch in der Signatur-App speichern (Liste „' + SIG_LISTE + '“)</label>' +
+        '<div class="dlg-err" id="nmFehler"></div><div class="dialog-actions"><button class="btn btn-solid" id="nmSGo">Skript herunterladen</button><button class="btn btn-outline" id="nmKAbbr">Abbrechen</button></div>' +
+        '<details style="margin-top:12px"><summary class="ea-item-desc" style="cursor:pointer">So startest du das Skript</summary><pre style="font-size:11.5px;white-space:pre-wrap;margin-top:6px">pwsh\ncd $HOME\\Downloads\nUnblock-File .\\' + esc(skriptName(x)) + '\npowershell 7: Set-ExecutionPolicy Bypass -Scope Process -Force\n.\\' + esc(skriptName(x)) + '</pre>' +
+        '<p class="ea-item-desc">Voraussetzungen in PowerShell 7: PnP.PowerShell (vorhanden) und ExchangeOnlineManagement (falls nicht: <code>Install-Module ExchangeOnlineManagement -Scope CurrentUser</code>). Das Skript kann gefahrlos mehrfach laufen, z. B. wenn Postfach oder OneDrive beim ersten Mal noch nicht bereit waren.</p></details>';
+      ['nmSPos', 'nmSWb', 'nmSTel'].forEach(k => { byId2(k).oninput = einrVorschau; });
+      byId2('nmSGo').onclick = einrichtungsskriptLaden; byId2('nmKAbbr').onclick = schliesse;
+      einrVorschau();
+    } catch (e) {
+      byId2('nmInhalt').innerHTML = '<div class="dlg-err">' + esc(e.message) + '</div><div class="dialog-actions"><button class="btn btn-outline" id="nmKAbbr">Schließen</button></div>';
+      byId2('nmKAbbr').onclick = schliesse;
+    }
+  }
+  function einrWerte() {
+    return { name: byId2('nmSName').value, mail: byId2('nmSMail').value, pos: byId2('nmSPos').value.trim(), wb: byId2('nmSWb').value.trim(), tel: byId2('nmSTel').value.trim() };
+  }
+  // Gleiche Ersetzung wie in signatur.html (substitute) — nur der <body>-Inhalt geht in die Signatur
+  function signaturHtml(tpl, w) {
+    const e = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    tpl = w.wb ? tpl.split('<!--WB_START-->').join('').split('<!--WB_END-->').join('') : tpl.replace(/<!--WB_START-->[\s\S]*?<!--WB_END-->/g, '');
+    const voll = tpl.split('{{WEITERBILDUNG}}').join(e(w.wb)).split('{{NAME}}').join(e(w.name)).split('{{POSITION}}').join(e(w.pos)).split('{{TELEFON}}').join(e(w.tel)).split('{{EMAIL}}').join(e(w.mail));
+    const m = voll.match(/<body[^>]*>([\s\S]*)<\/body>/i);
+    return (m ? m[1] : voll).trim();
+  }
+  function einrVorschau() { if (einr) byId2('nmSVorschau').innerHTML = signaturHtml(einr.vorlage, einrWerte()); }
+  function skriptName(x) { return 'PNW-Einrichtung-' + String(x.upn).split('@')[0] + '.ps1'; }
+  async function profilSpeichern(w) {
+    const pr = einr.prof; if (!pr.listId) return 'Signatur-Profil: Liste nicht erreichbar, nicht gespeichert';
+    const felder = { ObjectId: einr.user.id, Email: w.mail, Titel: w.pos, Weiterbildung: w.wb, Telefon: w.tel, GeaendertVon: (currentAccount && currentAccount.username) || '' };
+    const t = await token();
+    const basis = 'https://graph.microsoft.com/v1.0/sites/' + SIG_SITE_ID + '/lists/' + pr.listId + '/items';
+    const r = pr.item ? await fetch(basis + '/' + pr.item.id + '/fields', { method: 'PATCH', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify(felder) })
+      : await fetch(basis, { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: felder }) });
+    if (!r.ok) return 'Signatur-Profil nicht gespeichert (' + r.status + ')';
+    if (!pr.item) { const d = await r.json(); pr.item = { id: d.id }; }
+    return 'Signatur-Profil gespeichert';
+  }
+  async function einrichtungsskriptLaden() {
+    const w = einrWerte(); const x = einr.x; const err = byId2('nmFehler'); err.textContent = '';
+    if (!w.pos) { err.textContent = 'Bitte die Position eintragen.'; return; }
+    let hinweis = '';
+    if (byId2('nmSProfil').checked) { try { hinweis = await profilSpeichern(w); } catch (e) { hinweis = 'Signatur-Profil nicht gespeichert: ' + e.message; } }
+    const html = signaturHtml(einr.vorlage, w).replace(/^'@/gm, " '@");   // Here-String-Ende im HTML ausschließen
+    const ps = psSkript(x.upn, w.name, html);
+    const blob = new Blob(['﻿' + ps.replace(/\r?\n/g, '\r\n')], { type: 'text/plain;charset=utf-8' });   // UTF-8 MIT BOM für PowerShell
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = skriptName(x); document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    zeigeToast('Skript heruntergeladen' + (hinweis ? ' · ' + hinweis : ''));
+    schliesse();
+  }
+  function psStr(s) { return "'" + String(s).replace(/'/g, "''") + "'"; }
+  function psSkript(upn, name, html) {
+    const stand = new Date().toLocaleString('de-DE');
+    return [
+'<#',
+'  PNW Einrichtung für ' + name + ' (' + upn + ')',
+'  Erzeugt von der Onboarding-App am ' + stand + '.',
+'',
+'  Was das Skript tut:',
+'    1. Outlook-Signatur „' + EINR.signaturName + '“ im Postfach anlegen und als Standard für neue Mails und Antworten setzen',
+'    2. OneDrive der Person bereitstellen (falls noch nicht vorhanden)',
+'    3. Verknüpfung „' + EINR.ordnerPfad + '“ aus dem OneDrive von ' + EINR.ordnerBesitzer + ' unter „Meine Dateien“ anlegen',
+'  Es kann gefahrlos mehrfach laufen (bereits Erledigtes wird erkannt).',
+'',
+'  START (PowerShell 7 / pwsh, NICHT in der ISE – Exchange-Anmeldung klappt dort nicht):',
+'    Unblock-File .\\' + 'PNW-Einrichtung-' + upn.split('@')[0] + '.ps1',
+'    Set-ExecutionPolicy Bypass -Scope Process -Force',
+'    .\\PNW-Einrichtung-' + upn.split('@')[0] + '.ps1',
+'  Alternativ:  pwsh.exe -ExecutionPolicy Bypass -File .\\PNW-Einrichtung-' + upn.split('@')[0] + '.ps1',
+'',
+'  Voraussetzungen (PowerShell 7):',
+'    PnP.PowerShell            (vorhanden)',
+'    ExchangeOnlineManagement  falls fehlend:  Install-Module ExchangeOnlineManagement -Scope CurrentUser',
+'#>',
+'#Requires -Version 7',
+'$ErrorActionPreference = "Stop"',
+'',
+'# ── Einstellungen (von der App befüllt) ──',
+'$Upn            = ' + psStr(upn),
+'$Anzeigename    = ' + psStr(name),
+'$SignaturName   = ' + psStr(EINR.signaturName),
+'$AdminUpn       = ' + psStr(EINR.adminUpn),
+'$Tenant         = ' + psStr(EINR.tenant),
+'$PnPClientId    = ' + psStr(EINR.pnpClientId) + '   # Entra-App „PNW PnP Rechteverwaltung“',
+'$OrdnerBesitzer = ' + psStr(EINR.ordnerBesitzer),
+'$OrdnerPfad     = ' + psStr(EINR.ordnerPfad) + '   # Pfad im OneDrive des Besitzers (Unterordner mit / trennen)',
+'$SignaturHtml   = @\'',
+html,
+'\'@',
+'',
+'$Ergebnis = [System.Collections.Generic.List[object]]::new()',
+'function Melde($Schritt, $Status, $Hinweis) { $Ergebnis.Add([pscustomobject]@{ Schritt = $Schritt; Status = $Status; Hinweis = $Hinweis }) ; Write-Host ("[{0}] {1}: {2}" -f $Status, $Schritt, $Hinweis) }',
+'function OneDriveUrl($Mail) { "https://$Tenant-my.sharepoint.com/personal/" + ($Mail.ToLower() -replace "[\\.@]", "_") }',
+'function PfadKodiert($Pfad) { ($Pfad -split "/" | ForEach-Object { [uri]::EscapeDataString($_) }) -join "/" }',
+'',
+'# ════════ 1. Outlook-Signatur ════════',
+'try {',
+'    if (-not (Get-Module -ListAvailable ExchangeOnlineManagement)) { throw "Modul ExchangeOnlineManagement fehlt in PowerShell 7 – Install-Module ExchangeOnlineManagement -Scope CurrentUser" }',
+'    Import-Module ExchangeOnlineManagement',
+'    Connect-ExchangeOnline -UserPrincipalName $AdminUpn -ShowBanner:$false',
+'    $mbx = Get-EXOMailbox -Identity $Upn -ErrorAction SilentlyContinue',
+'    if (-not $mbx) {',
+'        Melde "Signatur" "SPÄTER" "Postfach noch nicht bereit (Lizenz frisch zugewiesen?) – Skript in 15–30 Min. erneut starten"',
+'    } else {',
+'        $roamingAus = [bool](Get-OrganizationConfig).PostponeRoamingSignaturesUntilLater',
+'        if ($roamingAus) {',
+'            # Roaming-Signaturen im Tenant zurückgestellt: klassischer Weg (eine Signatur ohne Namen)',
+'            Set-MailboxMessageConfiguration -Identity $Upn -SignatureHtml $SignaturHtml -AutoAddSignature $true -AutoAddSignatureOnReply $true',
+'            Melde "Signatur" "OK" "gesetzt (klassisch, Roaming-Signaturen sind im Tenant zurückgestellt)"',
+'        } else {',
+'            # Roaming-Signaturen (Standard): benannte Signatur. Diese Parameter sind bei Microsoft noch nicht dokumentiert –',
+'            # deshalb wird das Ergebnis danach geprüft.',
+'            Set-MailboxMessageConfiguration -Identity $Upn -SignatureName $SignaturName -SignatureHtmlBody $SignaturHtml',
+'            Set-MailboxMessageConfiguration -Identity $Upn -DefaultSignature $SignaturName -DefaultSignatureOnReply $SignaturName',
+'            $cfg = Get-MailboxMessageConfiguration -Identity $Upn -SignatureName $SignaturName',
+'            $inhalt = "$($cfg.SignatureHtmlBody)$($cfg.SignatureHtml)"',
+'            if ($inhalt -match [regex]::Escape($Anzeigename) -or $cfg.DefaultSignature -eq $SignaturName) {',
+'                Melde "Signatur" "OK" "\'$SignaturName\' angelegt, Standard neu: $($cfg.DefaultSignature), Antworten: $($cfg.DefaultSignatureOnReply) – bitte einmal in Outlook im Web prüfen"',
+'            } else {',
+'                Melde "Signatur" "PRÜFEN" "Befehl lief ohne Fehler, Signatur aber nicht nachweisbar – in Outlook im Web unter Einstellungen › Signaturen prüfen, sonst über die Signatur-App einfügen"',
+'            }',
+'        }',
+'    }',
+'} catch {',
+'    Melde "Signatur" "FEHLER" ($_.Exception.Message + " – Signatur dann über die Signatur-App (apps.praxisneuewege.de/signatur.html) einfügen")',
+'} finally {',
+'    try { Disconnect-ExchangeOnline -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } catch {}',
+'}',
+'',
+'# ════════ 2. + 3. OneDrive und Verknüpfung ════════',
+'$zielUrl = OneDriveUrl $Upn',
+'$adminHinzu = $false',
+'try {',
+'    Import-Module PnP.PowerShell',
+'    Connect-PnPOnline -Url "https://$Tenant-admin.sharepoint.com" -ClientId $PnPClientId -Interactive',
+'    $site = Get-PnPTenantSite -Identity $zielUrl -ErrorAction SilentlyContinue',
+'    if (-not $site) {',
+'        Write-Host "OneDrive wird bereitgestellt – das kann einige Minuten dauern …"',
+'        New-PnPPersonalSite -Email $Upn',
+'        for ($i = 0; $i -lt 20 -and -not $site; $i++) { Start-Sleep -Seconds 30; $site = Get-PnPTenantSite -Identity $zielUrl -ErrorAction SilentlyContinue }',
+'        if (-not $site) { throw "OneDrive noch nicht bereit – Skript in 15–30 Min. erneut starten" }',
+'        Melde "OneDrive" "OK" "bereitgestellt: $zielUrl"',
+'    } else { Melde "OneDrive" "OK" "vorhanden: $zielUrl" }',
+'',
+'    # Ordner im OneDrive des Besitzers auflösen (du brauchst dort mindestens Leserechte auf den Ordner)',
+'    Connect-PnPOnline -Url (OneDriveUrl $OrdnerBesitzer) -ClientId $PnPClientId -Interactive',
+'    $ordner = Invoke-PnPSPRestMethod -Method Get -Url ("/_api/v2.1/drive/root:/" + (PfadKodiert $OrdnerPfad))',
+'    $driveId = $ordner.parentReference.driveId',
+'    $zugriff = "nicht prüfbar"',
+'    try {',
+'        $rechte = (Invoke-PnPSPRestMethod -Method Get -Url "/_api/v2.1/drive/items/$($ordner.id)/permissions").value',
+'        $namen = @($rechte | ForEach-Object { $_.grantedToV2.user.email; $_.grantedToV2.user.displayName; $_.grantedToV2.group.displayName; $_.grantedToV2.siteGroup.displayName; $_.grantedToIdentitiesV2.user.email; $_.grantedToIdentitiesV2.group.displayName } | Where-Object { $_ })',
+'        $gruppen = @((Invoke-PnPGraphMethod -Url "users/$Upn/transitiveMemberOf?`$select=displayName").value.displayName)',
+'        $treffer = @($namen | Where-Object { $_ -eq $Upn -or $gruppen -contains $_ } | Select-Object -Unique)',
+'        $zugriff = if ($treffer) { "ja, über: " + ($treffer -join ", ") } else { "NEIN – Ordner zuerst für $Upn bzw. eine ihrer Gruppen freigeben (Freigaben: " + (($namen | Select-Object -Unique) -join ", ") + ")" }',
+'    } catch { }',
+'    Melde "Zugriff auf Ordner" ($(if ($zugriff -like "ja*") { "OK" } elseif ($zugriff -like "NEIN*") { "PRÜFEN" } else { "INFO" })) $zugriff',
+'',
+'    # Verknüpfung anlegen: dafür kurzzeitig Websitesammlungsadmin im OneDrive der Person werden',
+'    Connect-PnPOnline -Url "https://$Tenant-admin.sharepoint.com" -ClientId $PnPClientId -Interactive',
+'    Set-PnPTenantSite -Identity $zielUrl -Owners $AdminUpn',
+'    $adminHinzu = $true',
+'    Connect-PnPOnline -Url $zielUrl -ClientId $PnPClientId -Interactive',
+'    $name = ($OrdnerPfad -split "/")[-1]',
+'    $vorhanden = $null',
+'    try { $vorhanden = Invoke-PnPSPRestMethod -Method Get -Url ("/_api/v2.1/drive/root:/" + [uri]::EscapeDataString($name)) } catch { }',
+'    if ($vorhanden -and $vorhanden.remoteItem) {',
+'        Melde "Verknüpfung" "OK" "\'$name\' war schon vorhanden"',
+'    } elseif ($vorhanden) {',
+'        Melde "Verknüpfung" "PRÜFEN" "In \'Meine Dateien\' gibt es schon einen normalen Ordner \'$name\' – nichts geändert"',
+'    } else {',
+'        $body = @{ name = $name; remoteItem = @{ id = $ordner.id; parentReference = @{ driveId = $driveId } } } | ConvertTo-Json -Depth 5',
+'        Invoke-PnPSPRestMethod -Method Post -Url "/_api/v2.1/drive/items/root/children" -Content $body -ContentType "application/json" | Out-Null',
+'        Melde "Verknüpfung" "OK" "\'$name\' unter \'Meine Dateien\' angelegt"',
+'    }',
+'} catch {',
+'    Melde "OneDrive/Verknüpfung" "FEHLER" $_.Exception.Message',
+'} finally {',
+'    if ($adminHinzu) {',
+'        try { Connect-PnPOnline -Url $zielUrl -ClientId $PnPClientId -Interactive; Remove-PnPSiteCollectionAdmin -Owners $AdminUpn; Melde "Aufräumen" "OK" "Admin-Recht im OneDrive wieder entfernt" }',
+'        catch { Melde "Aufräumen" "PRÜFEN" ("Admin-Recht im OneDrive von $Upn bitte manuell entfernen: " + $_.Exception.Message) }',
+'    }',
+'}',
+'',
+'Write-Host ""',
+'Write-Host "Ergebnis für $Anzeigename ($Upn):" -ForegroundColor Cyan',
+'$Ergebnis | Format-Table -AutoSize -Wrap',
+''].join('\n');
+  }
 
   /* ═══ Einarbeitungsplan erzeugen: Mentor + Teamleitung festlegen, eigene Plan-Kopie je Person, Vorgesetzte in M365, Benachrichtigung ═══ */
   function planStatusText(x) {
