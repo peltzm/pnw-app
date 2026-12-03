@@ -100,7 +100,7 @@ const ALLOWED_ORIGINS = [
 const CACHE_TTL_MIN = 10;
 
 // Bei jeder Worker-Änderung hochzählen — /api/health zeigt damit, ob der Deploy angekommen ist
-const WORKER_VERSION = "2026-11-28.7 (nordstern-schalten)";
+const WORKER_VERSION = "2026-12-03.1 (upn-kizilirmak)";
 // OP-Abgleich: Rechnungen mit Datum vor diesem Stichtag gelten als Altbestand
 const OP_STICHTAG = "2026-01-01";
 
@@ -110,6 +110,12 @@ const OP_STICHTAG = "2026-01-01";
 const UPN_OVERRIDES = {
   // Kilanka führt „Lena Marie", der Entra-Anmeldename lautet lena.blumoser@… (verifiziert 22.09.2026 im M365 Admin Center)
   "d2c5db84-09d8-4f9b-9466-2f2939af5710": "lena.blumoser@praxisneuewege.de", // Blumoser, Lena Marie
+};
+// Dieselben Ausnahmen über den Kilanka-Namen „Nachname, Vorname(n)“ (wenn die Kilanka-ID nicht bekannt ist).
+// Schlüssel klein geschrieben, Leerzeichen normalisiert.
+const UPN_OVERRIDES_NAME = {
+  // Kilanka führt „Ayse Nur", Entra-Anmeldename ayse.kizilirmak@… (Konto seit 28.11.2026, Start 01.12.2026)
+  "kizilirmak, ayse nur": "ayse.kizilirmak@praxisneuewege.de",
 };
 
 // timeBase (Kilanka) → Kontingenttyp-Dropdown der App
@@ -259,8 +265,14 @@ function deriveEmail(recName) {
   return `${s}@${MAIL_DOMAIN}`;
 }
 
+// Kilanka-User → Entra-UPN: erst Ausnahme per ID, dann per Name, sonst Namenskonvention
+function upnFuer(id, recName) {
+  const nameKey = String(recName || "").trim().replace(/\s+/g, " ").replace(/\s*,\s*/, ", ").toLowerCase();
+  return (UPN_OVERRIDES[String(id)] ?? UPN_OVERRIDES_NAME[nameKey] ?? deriveEmail(recName) ?? "").toLowerCase();
+}
+
 function upnForAttendant(user) {
-  return (UPN_OVERRIDES[String(user.id)] ?? deriveEmail(user.recName) ?? "").toLowerCase();
+  return upnFuer(user.id, user.recName);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -905,7 +917,7 @@ async function alleAktivenMitarbeiter(env) {
       const rn = userRecName(u);
       if (kDate(u.deletedAt) || isArchived(rn)) continue;
       if (/^\s*nicht\s/i.test(rn || "")) continue; // Alteinträge
-      add((UPN_OVERRIDES[String(u.id)] ?? deriveEmail(rn) ?? "").toLowerCase(), rn);
+      add(upnFuer(u.id, rn), rn);
     }
   } catch (e) { console.warn("users nicht verfügbar → Fallback unten —", e.message); }
   if (list.length === 0) {
@@ -1504,7 +1516,7 @@ async function buildCockpit(env, upn, now) {
     const me = (users || []).find((u) => {
       if (kDate(u.deletedAt)) return false;
       const rn = userRecName(u);
-      return ((UPN_OVERRIDES[String(u.id)] ?? deriveEmail(rn) ?? "").toLowerCase()) === upn;
+      return (upnFuer(u.id, rn)) === upn;
     });
     if (me) {
       const vertrag = (me.contracts || []).find((ct) => isCurrent(ct.validFrom, ct.validUntil, now));
@@ -2599,7 +2611,7 @@ const ogTag = (w) => isoDate(kDate(w)) || "";
 async function ogKilankaId(env, upn) {
   const users = await fetchCockpitUsers(env);
   const me = (users || []).find((u) => !kDate(u.deletedAt) &&
-    ((UPN_OVERRIDES[String(u.id)] ?? deriveEmail(userRecName(u)) ?? "").toLowerCase()) === upn);
+    upnFuer(u.id, userRecName(u)) === upn);
   return me ? String(me.id) : null;
 }
 
