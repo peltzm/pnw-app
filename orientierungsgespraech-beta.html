@@ -777,6 +777,20 @@ function internListe(L,t){
     const z=by.get(von); if(!z) by.set(von,{von,name,am,text:e.text||''}); else { z.text=[z.text,e.text||''].filter(Boolean).join('\n'); if(am>z.am) z.am=am; } }
   return (L.intern[t]=[...by.values()]);
 }
+/* Frischer Stand des LeitungJSON + nur die eigenen internen Notizen (je Teil der Eintrag von upn) darübergelegt */
+async function frischLeitung(spId){
+  const f=await graph(`${LISTE()}/items/${spId}/fields`);
+  try{ return f.LeitungJSON?JSON.parse(f.LeitungJSON):{}; }catch(e){ return {}; }
+}
+function mitEigenenNotizen(frisch, lokal){
+  const L={...frisch, intern:{...(frisch.intern||{})}};
+  for(const t of Object.keys(lokal.intern||{})){
+    const mein=internListe(lokal,t).find(x=>x.von===upn); if(!mein) continue;
+    L.intern[t]=[...internListe(L,t).filter(x=>x.von!==upn), mein];
+  }
+  return L;
+}
+function mitLeitungsDefaults(L){ return {manuell:{},vereinbarungen:[],naechster:'',gemeinsam:{},intern:{},gemeinsamKopie:{},gespraech:{am:'',teilnehmer:[]},...L}; }
 function internText(v){ if(!v) return ''; if(typeof v==='string') return v; return v.filter(x=>x.text).map(x=>`${x.name||x.von}: ${x.text}`).join(' · '); }
 function meinName(){ return GF_NAMEN[upn] || (currentAccount?.name||'').split(',').reverse().join(' ').trim() || upn; }
 function setIntern(t,w){
@@ -948,8 +962,16 @@ window.addEventListener('beforeunload',e=>{ if(dirty){ e.preventDefault(); e.ret
 async function speichern(manuell, extra={}){
   clearTimeout(saveTimer);
   const s=document.getElementById('saveStand');
+  /* TL-Element wird von Teamleitung UND GF beschrieben (GF: Bogen-Kopie, Gesprächsnotiz-Kopie, eigene interne Notizen).
+   * Deshalb vor dem Schreiben frisch lesen und nur die eigenen Notizen einmischen — sonst löscht ein Speichern der
+   * Teamleitung (z. B. Auto-Speichern aus einem länger offenen Fenster) die Bogen-Kopie und sie sieht wieder nur Teil 1. */
+  let neueKopie=false;
+  if(tlModus && !gfSicht && akt?.spId){
+    try{ const hatte=!!akt.leitung.bogenKopie; akt.leitung=mitLeitungsDefaults(mitEigenenNotizen(await frischLeitung(akt.spId), akt.leitung)); neueKopie=!hatte && !!akt.leitung.bogenKopie; }
+    catch(e){ console.warn('TL-Element nicht frisch gelesen —',e.message); }
+  }
   /* Jede Sicht schreibt NUR ihre eigenen Felder — so überschreiben sich Mitarbeiter:in und Leitung nie gegenseitig. */
-  const fields = gfSicht ? { LeitungJSON:JSON.stringify(akt.leitung), KennzahlenJSON:akt.kennzahlen?JSON.stringify(akt.kennzahlen):'', ...extra }
+  const fields = gfSicht ?{ LeitungJSON:JSON.stringify(akt.leitung), KennzahlenJSON:akt.kennzahlen?JSON.stringify(akt.kennzahlen):'', ...extra }
                 : tlModus ? { AntwortenJSON:JSON.stringify(akt.antworten), LeitungJSON:JSON.stringify(akt.leitung), ...extra }
                           : { AntwortenJSON:JSON.stringify(akt.antworten), ...extra };
   try{
@@ -957,6 +979,8 @@ async function speichern(manuell, extra={}){
     await graph(`${LISTE()}/items/${akt.spId}/fields`,{method:'PATCH',body:JSON.stringify(fields)});
     Object.assign(akt.f,fields);
     if(gfSicht && internItem){   // interne Notizen + Kopie der Gesprächsnotizen für die Teamleitung
+      try{ internItem.leitung=mitLeitungsDefaults(mitEigenenNotizen(await frischLeitung(internItem.spId), internItem.leitung)); }   // Notizen der Teamleitung nicht überschreiben
+      catch(e){ console.warn('Notiz-Element nicht frisch gelesen —',e.message); }
       internItem.leitung.gemeinsamKopie = akt.leitung.gemeinsam||{};
       if(akt.leitung.freigabeTL && ['Abgegeben','Abgeschlossen'].includes(akt.f.OGStatus) && (internItem.f.MitarbeiterUpn||'').toLowerCase().startsWith(TL_PRAEFIX)) internItem.leitung.bogenKopie=bogenKopieVon(akt);
       const lf={LeitungJSON:JSON.stringify(internItem.leitung)};
@@ -964,6 +988,10 @@ async function speichern(manuell, extra={}){
     }
     dirty=false;
     if(s) s.textContent='Gespeichert um '+new Date().toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'})+' Uhr';
+    if(neueKopie && leseModus){   // Freigabe ist inzwischen da → alle Teile anzeigen
+      if(manuell) renderTL();
+      else if(s) s.innerHTML='Gespeichert. Die Selbsteinschätzung ist jetzt freigegeben – <a href="#" onclick="renderTL();return false" style="color:var(--terra);font-weight:600">alle Teile anzeigen</a>';
+    }
     return true;
   }catch(e){
     if(s) s.textContent='⚠ Speichern fehlgeschlagen';
@@ -1190,6 +1218,10 @@ async function oeffneTL(maUpn){
       AntwortenJSON:JSON.stringify({skala:{},kommentar:{}}), KennzahlenJSON:'', LeitungJSON:'' };
     try{ const neu=await graph(LISTE()+'/items',{method:'POST',body:JSON.stringify({fields})}); i={spId:neu.id,f:{...fields}}; items.push(i); }
     catch(e){ return meldung('err','Die Einschätzung konnte nicht angelegt werden: '+esc(e.message)); }
+  } else {
+    try{ const f=await graph(`${LISTE()}/items/${i.spId}/fields`);   // frischer Stand (Freigabe/Bogen-Kopie kann seit dem Laden der Seite dazugekommen sein)
+         ['LeitungJSON','AntwortenJSON','OGStatus','AbgegebenAm'].forEach(k=>{ if(k in f) i.f[k]=f[k]; }); }
+    catch(e){ console.warn('TL-Element nicht neu geladen —',e.message); }
   }
   akt=entpacke(i); gfSicht=false; tlModus=true; leseModus = akt.f.OGStatus==='Abgegeben';
   renderTL(); window.scrollTo(0,0);
@@ -1208,6 +1240,7 @@ function renderTL(){
     ${tlAnsicht?`<div class="hinweis"><b>Nur-Lese-Ansicht für die Geschäftsführung.</b> Abgegebene Einschätzung von <b>${esc(tlAnsichtVon)}</b> zu ${esc(name)}. Sobald ${esc(name)} den eigenen Bogen abgegeben hat, seht ihr beide Sichten nebeneinander über „Öffnen“.</div>`:(akt.leitung.bogenKopie&&leseModus?'':`<div class="hinweis">Die Aussagen sind aus Sicht von ${esc(name)} formuliert. <b>Wie würdest du sie für ${esc(name)} beantworten?</b> Beispiel: „Fallzahl und Stundenumfang passen zusammen“ → deine Einschätzung, ob das bei ${esc(name)} passt. Was du nicht beurteilen kannst (z. B. Vergütung, Motivation): „k. A.“.</div>`)}
     ${(!tlAnsicht && leseModus && akt.leitung.bogenKopie) ? tlVollansicht(vrTL) : `<h2 class="teil"><span>Teil 1 ·</span> ${tlAnsicht?'Einschätzung von '+esc(tlAnsichtVon):'Meine Einschätzung '+(istGF?'als Vorgesetzte':'als Teamleitung')}</h2>
     ${skalaTabelle(V, akt.antworten, leseModus, null)}
+    ${(!tlAnsicht && !istGF && leseModus)?`<div class="hinweis" style="margin-top:14px"><b>Teile 2–5 von ${esc(name)}</b> (Themen, Stichpunkte, Zahlen &amp; Fakten, Ziele) erscheinen hier vollständig, sobald ${esc(name)} den eigenen Bogen abgegeben hat und die Geschäftsführung die Selbsteinschätzung an dich freigegeben hat. Bis dahin kannst du unten interne Notizen zu allen Teilen eintragen.</div>`:''}
     ${tlAnsicht?'':`<h2 class="teil"><span>Gesprächsnotizen ·</span> Teil 1 bis 5</h2>
     <div class="teil-hinweis">Interne Notizen (nur GF und du) kannst du vor, während und nach dem Gespräch eintragen – auch nach der Abgabe deiner Einschätzung. Die Gesprächsnotizen, die alle sehen, führt die Geschäftsführung im Gespräch; sie erscheinen hier nach dem Speichern.</div>
     ${TEILE.map(([t,titel])=>`<div style="margin-top:10px;font-weight:600;font-size:13px">Teil ${t} · ${esc(titel)}</div>${notizen(t,'tl',vrTL)}`).join('')}`}`}
