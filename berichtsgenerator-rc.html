@@ -1149,7 +1149,7 @@ function showApp() {
     }
   }).catch(() => {});
   // Check if opened via review link
-  setTimeout(() => { if (pruefeSetupAufruf() || pruefeExportAufruf() || pruefePositionenAufruf()) return; if (!handleReviewLink()) { /* normal flow */ } }, 500);
+  setTimeout(() => { if (pruefeSetupAufruf() || pruefeExportAufruf() || pruefePositionenAufruf() || pruefeReparaturAufruf()) return; if (!handleReviewLink()) { /* normal flow */ } }, 500);
 }
 
 // ─── NAVIGATION ───────────────────────────────────────────────────────────────
@@ -1746,6 +1746,124 @@ async function zeigePositionsPruefung() {
   const main = document.getElementById('mainLayout'); if (main) main.style.display = 'none';
   const box = document.createElement('div'); box.innerHTML = html; document.body.appendChild(box);
 }
+// ─── REPARATUR AUS DER VERSIONSHISTORIE (nur GF) ─────────────────────────────
+// Aufruf: ?reparatur=<Listen-ID>. Zeigt die SharePoint-Versionen eines Berichts
+// (Typ, Status, Prüfer, Ziele, Einreicher, Textumfang) und übernimmt auf Knopfdruck
+// aus einer gewählten Version: Berichtstyp, Ziele, Eingereicht_Von sowie alle
+// Textfelder, die im aktuellen Stand fehlen oder leer sind. Vorhandene Texte im
+// aktuellen Stand werden nie überschrieben.
+function pruefeReparaturAufruf() {
+  const id = new URLSearchParams(window.location.search).get('reparatur');
+  if (!id) return false;
+  if (!isAdmin()) { alert('Die Reparatur ist der Geschäftsführung vorbehalten.'); return false; }
+  zeigeReparatur(id).catch(e => alert('Reparaturansicht fehlgeschlagen:\n\n' + (e && e.message ? e.message : e)));
+  return true;
+}
+
+function _repTextUmfang(d) {
+  let n = 0;
+  Object.entries(d || {}).forEach(([k, v]) => {
+    if (k.startsWith('_') || /^Ziel_\d+_/.test(k) || typeof v !== 'string') return;
+    n += v.trim().length;
+  });
+  return n;
+}
+
+async function _repVersionen(id) {
+  const token = await getToken();
+  const { siteId, listId } = await getGraphListIds();
+  const basis = `https://graph.microsoft.com/v1.0/sites/${siteId}/lists/${listId}/items/${id}/versions`;
+  const h = { headers: { Authorization: 'Bearer ' + token } };
+  const r = await fetch(basis + '?$expand=fields', h);
+  if (!r.ok) throw new Error('Versionen konnten nicht geladen werden (HTTP ' + r.status + ')');
+  const liste = (await r.json()).value || [];
+  for (const v of liste) {
+    if (!v.fields || v.fields.FormularDaten === undefined) {
+      const rf = await fetch(`${basis}/${encodeURIComponent(v.id)}/fields`, h);
+      v.fields = rf.ok ? await rf.json() : (v.fields || {});
+    }
+    try { v._daten = v.fields.FormularDaten ? JSON.parse(v.fields.FormularDaten) : {}; } catch(e) { v._daten = {}; }
+  }
+  return liste;
+}
+
+let _repStand = null;
+async function zeigeReparatur(id) {
+  try { await _groupLoadPromise; } catch(e) {}
+  const versionen = await _repVersionen(id);
+  _repStand = { id, versionen };
+  const esc = v => escHtml(String(v ?? ''));
+  const zeilen = versionen.map((v, i) => {
+    const f = v.fields || {}, d = v._daten || {};
+    const zeit = v.lastModifiedDateTime ? new Date(v.lastModifiedDateTime).toLocaleString('de-DE', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' }) : '';
+    const von = v.lastModifiedBy?.user?.displayName || '';
+    const ziele = Array.isArray(d._ziele) ? d._ziele.length : 0;
+    const knopf = i === 0 ? '<span style="color:#888;">aktuell</span>'
+      : `<button onclick="repWiederherstellen(${i})" style="background:#2d6a4f;color:#fff;border:none;border-radius:6px;padding:6px 10px;cursor:pointer;font-size:12px;">Übernehmen</button>`;
+    return `<tr><td>${esc(v.id)}</td><td>${esc(zeit)}</td><td>${esc(von)}</td><td>${esc(f.Status)}</td>
+      <td>${esc(f.Assigned_Reviewer)}</td><td><strong>${esc(d._berichtstyp || '—')}</strong></td><td>${ziele}</td>
+      <td>${esc(f.Eingereicht_Von)}</td><td style="text-align:right;">${_repTextUmfang(d).toLocaleString('de-DE')}</td><td>${knopf}</td></tr>`;
+  }).join('');
+  const d0 = versionen[0]?._daten || {};
+  const kind = `${d0.Kind_Vorname || ''} ${d0.Kind_Familienname || ''}`.trim();
+  document.getElementById('repOverlay')?.remove();
+  const o = document.createElement('div');
+  o.id = 'repOverlay';
+  o.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:3000; overflow:auto; padding:2rem;';
+  o.innerHTML = `<div style="background:#fff; border-radius:12px; padding:1.5rem; max-width:1200px; margin:0 auto; font-size:13px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <div style="font-size:17px; font-weight:700;">🛠 Reparatur — Bericht ${esc(kind)} (ID ${esc(id)})</div>
+      <button onclick="document.getElementById('repOverlay').remove()" style="border:1px solid #ccc; background:#fff; border-radius:6px; padding:6px 12px; cursor:pointer;">Schließen</button>
+    </div>
+    <div style="color:#555; margin-bottom:12px;">Versionen aus der SharePoint-Versionshistorie, neueste oben. „Übernehmen“ setzt Berichtstyp, Ziele und Einreicher der gewählten Version und füllt alle Textfelder auf, die im aktuellen Stand fehlen oder leer sind. Vorhandene Texte bleiben unverändert; Status und Prüfer werden nicht angefasst.</div>
+    <div style="overflow:auto;"><table style="border-collapse:collapse; width:100%;" cellpadding="6">
+      <thead><tr style="background:#f3f4f6; text-align:left;"><th>Version</th><th>Zeit</th><th>Geändert von</th><th>Status</th><th>Prüfer</th><th>Typ</th><th>Ziele</th><th>Eingereicht von</th><th style="text-align:right;">Text (Zeichen)</th><th></th></tr></thead>
+      <tbody>${zeilen}</tbody></table></div>
+    <div id="repErgebnis" style="margin-top:12px;"></div>
+  </div>`;
+  o.querySelectorAll('tbody tr').forEach(tr => tr.style.borderTop = '1px solid #e5e7eb');
+  document.body.appendChild(o);
+}
+
+async function repWiederherstellen(idx) {
+  if (!_repStand) return;
+  const { id, versionen } = _repStand;
+  const alt = versionen[idx]?._daten || {};
+  const altFelder = versionen[idx]?.fields || {};
+  const fresh = await loadItemById(id);
+  const cur = fresh.FormularDaten ? JSON.parse(fresh.FormularDaten) : {};
+  const merged = { ...cur };
+  const protokoll = [];
+  if (alt._berichtstyp && alt._berichtstyp !== cur._berichtstyp) {
+    merged._berichtstyp = alt._berichtstyp;
+    protokoll.push(`Berichtstyp: ${cur._berichtstyp || '—'} → ${alt._berichtstyp}`);
+  }
+  if (Array.isArray(alt._ziele) && alt._ziele.length && JSON.stringify(alt._ziele) !== JSON.stringify(cur._ziele || [])) {
+    merged._ziele = alt._ziele;
+    protokoll.push(`Ziele: ${(cur._ziele || []).length} → ${alt._ziele.length}`);
+  }
+  const ergaenzt = [];
+  Object.entries(alt).forEach(([k, v]) => {
+    if (k.startsWith('_') || typeof v !== 'string' || !v.trim()) return;
+    if (String(merged[k] ?? '').trim()) return;
+    merged[k] = v; ergaenzt.push(k);
+  });
+  if (ergaenzt.length) protokoll.push(`Ergänzte Felder: ${ergaenzt.join(', ')}`);
+  const felder = {};
+  const einreicherAlt = altFelder.Eingereicht_Von || '';
+  if (einreicherAlt && einreicherAlt !== (fresh.Eingereicht_Von || '')) {
+    felder.Eingereicht_Von = einreicherAlt;
+    protokoll.push(`Eingereicht von: ${fresh.Eingereicht_Von || '—'} → ${einreicherAlt}`);
+  }
+  if (!protokoll.length) { alert('Keine Abweichung gefunden — der aktuelle Stand enthält bereits alles aus dieser Version.'); return; }
+  if (!confirm('Folgende Änderungen werden übernommen:\n\n' + protokoll.join('\n') + '\n\nFortfahren?')) return;
+  felder.FormularDaten = JSON.stringify(merged);
+  await patchItemFields(id, felder);
+  const erg = document.getElementById('repErgebnis');
+  if (erg) erg.innerHTML = `<div style="padding:10px; background:#ecfdf5; border:1px solid #a7f3d0; border-radius:8px; color:#065f46;">✓ Übernommen:<br>${protokoll.map(p => escHtml(p)).join('<br>')}</div>`;
+  await zeigeReparatur(id);
+}
+
 function pruefePositionenAufruf() {
   if (new URLSearchParams(window.location.search).get('positionen') !== '1') return false;
   if (!isAdmin()) { alert('Diese Prüfansicht ist der Geschäftsführung vorbehalten.'); return false; }
@@ -3960,6 +4078,8 @@ function renderStatusBerichte() {
         ${(st === 'Entwurf' || darfJedenBerichtLoeschen())
           ? `<button onclick="deleteDraft('${itemId}')" title="${st === 'Entwurf' ? 'Entwurf löschen' : 'Bericht löschen (Teamleitung/Geschäftsführung)'}"
               style="font-size:12px; padding:6px 12px; background:white; color:var(--error); border:1px solid var(--error); border-radius:var(--radius); cursor:pointer; min-height:36px;">🗑 Löschen</button>` : ''}
+        ${isAdmin() ? `<button onclick="zeigeReparatur('${itemId}').catch(e => alert('Reparaturansicht fehlgeschlagen: ' + e.message))" title="Versionshistorie / Reparatur (nur Geschäftsführung)"
+              style="font-size:12px; padding:6px 10px; background:white; color:#555; border:1px solid #ccc; border-radius:var(--radius); cursor:pointer; min-height:36px;">🛠</button>` : ''}
         <button onclick="loadDraft('${itemId}')"
           style="font-size:12px; padding:6px 14px; background:${hpg.btnBg}; color:${hpg.btnColor};
           border:1px solid ${hpg.border}; border-radius:var(--radius); cursor:pointer; font-weight:600; min-height:36px;">Öffnen</button>
@@ -4046,11 +4166,21 @@ async function tlPruefungUebernehmen(itemId) {
       : `Prüfung des Berichts zu ${kind} übernehmen?`;
     if (!confirm(frage)) return false;
 
+    // Nur Status und Prüferin ändern — bewusst NICHT über saveToList(): das ergänzt den
+    // Datensatz aus dem aktuellen Tab (Berichtstyp, Ziele aus dem DOM, Eingereicht_Von).
+    // Aus der Statusübersicht heraus gehören diese Werte zu einem ganz anderen (oder gar
+    // keinem) Bericht — so wurde z. B. ein Abschluss- zum Verlaufsbericht und die
+    // Freitextseite 3 erschien leer (Fall Wimmer, 12/2026).
     const data = fresh.FormularDaten ? JSON.parse(fresh.FormularDaten) : {};
-    data._status = 'TL angenommen'; data._statusExplicit = true;
+    data._status = 'TL angenommen';
     data._assignedReviewer = myName;
     data._assignedReviewerMail = myMail;
-    await saveToList(data, id);
+    await patchItemFields(id, {
+      Status: 'TL angenommen',
+      Assigned_Reviewer: myName,
+      Assigned_Reviewer_Mail: myMail,
+      FormularDaten: JSON.stringify(data)
+    });
     if (String(id) === String(currentListId)) {
       currentAssignedReviewer = myName;
       currentAssignedReviewerMail = myMail;
