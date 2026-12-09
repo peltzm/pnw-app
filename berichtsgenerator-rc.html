@@ -598,7 +598,7 @@ async function pruefeAufNeueVersion() {
   }
 }
 
-const APP_VERSION = 'RC-20b0861'; // Release Candidate fuer index.html: Beta + Prod-Fixes + PDF-Workflow
+const APP_VERSION = 'RC-5446c42'; // Release Candidate fuer index.html: Beta + Prod-Fixes + PDF-Workflow
 
 let msalInstance = null;
 let currentAccount = null;
@@ -2296,7 +2296,27 @@ function applyHilfeartPreset(typ) {
   }
 }
 
+// Festgelegter Typ des geöffneten/gespeicherten Berichts ('' = neuer Bericht, frei wählbar)
+let _festerBerichtstyp = '';
+const _TYP_PRAEFIX = { 'VB-S': 'stationaer', 'VB': 'verlauf', 'AB': 'abschluss', 'CL': 'clearing', 'MB': 'monat' };
+function berichtstypLabel(t) {
+  return ({verlauf:'Verlaufsbericht', abschluss:'Abschlussbericht', clearing:'Clearingbericht', stationaer:'Verlaufsbericht stationär', monat:'Monatsbericht'})[t] || t || '—';
+}
+// Typ aus den gespeicherten Daten, sonst (Altbestand) aus dem Titelpräfix
+function festerBerichtstypAus(daten, titel) {
+  if (daten && daten._berichtstyp) return daten._berichtstyp;
+  const m = /^(VB-S|VB|AB|CL|MB)_/.exec(String(titel || ''));
+  return m ? _TYP_PRAEFIX[m[1]] : '';
+}
+
 function selectBerichtstyp(typ) {
+  // Sperre nur, solange ein gespeicherter Bericht geöffnet ist. Auf der Startseite bereitet
+  // die Typwahl einen NEUEN Bericht vor (startNew → resetForm hebt die Sperre auf).
+  const _imBericht = document.getElementById('mainLayout')?.style.display === 'block';
+  if (_festerBerichtstyp && currentListId && _imBericht && typ !== _festerBerichtstyp) {
+    alert(`Der Berichtstyp ist festgelegt (${berichtstypLabel(_festerBerichtstyp)}) und kann nicht mehr geändert werden.\n\nFür einen anderen Berichtstyp bitte einen neuen Bericht anlegen.`);
+    return;
+  }
   currentBerichtstyp = typ;
   applyHilfeartPreset(typ);
   ['verlauf','abschluss','clearing','stationaer','monat'].forEach(t => {
@@ -2529,8 +2549,10 @@ async function loadDraft(id) {
     currentEingereichtVon = item.Eingereicht_Von || '';
     currentAssignedReviewer = item.Assigned_Reviewer || data._assignedReviewer || '';
     currentAssignedReviewerMail = item.Assigned_Reviewer_Mail || data._assignedReviewerMail || '';
-    // Detect berichtstyp from data if available
-    if (data._berichtstyp) selectBerichtstyp(data._berichtstyp);
+    // Berichtstyp ist mit dem Speichern festgelegt — aus den Daten, bei Altbestand aus dem Titel
+    _festerBerichtstyp = '';
+    const _typFest = festerBerichtstypAus(data, item.Title);
+    if (_typFest) selectBerichtstyp(_typFest);
     // Show mainLayout first so DOM elements exist
     showMainLayout();
     // resetForm FIRST (löscht alte Werte), dann buildDynamicSections (baut Felder für den Berichtstyp auf)
@@ -2540,6 +2562,7 @@ async function loadDraft(id) {
     currentListId = id;
     // Jetzt dynamic sections aufbauen — NACH resetForm, damit builtFor korrekt gesetzt wird
     buildDynamicSections(true);
+    _festerBerichtstyp = _typFest || currentBerichtstyp || '';
     currentItemStatus = item.Status || 'Entwurf';
     currentEingereichtVon = item.Eingereicht_Von || '';
     currentAssignedReviewer = item.Assigned_Reviewer || data._assignedReviewer || '';
@@ -2782,6 +2805,7 @@ function resetForm() {
   currentAssignedReviewer = '';
   currentAssignedReviewerMail = '';
   _isSonjaMode = false;
+  _festerBerichtstyp = '';
   document.getElementById('reviewFloatBar')?.remove();
   document.getElementById('reviewBanner')?.remove();
   document.getElementById('reviewFrame')?.remove();
@@ -2897,6 +2921,27 @@ async function saveToList(data, existingId = null) {
   // zurückdreht. Explizite Statuswechsel setzen data._statusExplicit = true.
   const _statusExplicit = data._statusExplicit === true;
   delete data._statusExplicit; // nicht in FormularDaten persistieren
+  // Berichtstyp-Sperre: Ist für einen gespeicherten Bericht ein Typ festgelegt, darf er
+  // sich nie mehr ändern. Ein Tab mit anderem Typ hat andere Felder auf Seite 3–5 —
+  // Speichern würde die Texte des echten Typs verwerfen (Fall Wimmer, 12/2026).
+  let _serverTyp = '';
+  if (existingId) {
+    try {
+      const r = await fetch(
+        `https://graph.microsoft.com/v1.0/sites/${siteId}/lists/${listId}/items/${existingId}?expand=fields(select=Title,FormularDaten)`,
+        { headers: { Authorization: 'Bearer ' + token } }
+      );
+      if (r.ok) {
+        const f = (await r.json()).fields || {};
+        let sd = {}; try { sd = f.FormularDaten ? JSON.parse(f.FormularDaten) : {}; } catch(e) {}
+        _serverTyp = festerBerichtstypAus(sd, f.Title);
+      }
+    } catch(e) { /* best-effort */ }
+    const tabTyp = currentBerichtstyp || 'verlauf';
+    if (_serverTyp && _serverTyp !== tabTyp) {
+      throw new Error(`Der Berichtstyp dieses Berichts ist festgelegt (${berichtstypLabel(_serverTyp)}) und kann nicht in ${berichtstypLabel(tabTyp)} geändert werden. Bitte den Bericht neu öffnen (Strg+F5) — es wurde nichts gespeichert.`);
+    }
+  }
   if (existingId && !_statusExplicit) {
     try {
       const freshResp = await fetch(
@@ -2950,7 +2995,7 @@ async function saveToList(data, existingId = null) {
   } else {
     data._ziele = ziele;
   }
-  data._berichtstyp = currentBerichtstyp || 'verlauf';
+  data._berichtstyp = _serverTyp || currentBerichtstyp || 'verlauf';
 
   // Stabile Identitaeten mitschreiben. Bei Altbestand wird hier automatisch
   // nachgetragen; ein bereits gesetzter Eigentuemer bleibt unveraendert,
@@ -3002,6 +3047,7 @@ async function saveToList(data, existingId = null) {
     const err = await resp.json().catch(() => ({}));
     throw new Error('Speichern fehlgeschlagen: ' + (err.error?.message || resp.status));
   }
+  _festerBerichtstyp = data._berichtstyp;
   if (!existingId) {
     const result = await resp.json();
     return result.id;
@@ -3303,7 +3349,7 @@ window.addEventListener('pagehide', () => bearbeitungBeenden(true));
 async function loadItemById(id) {
   const token = await getToken();
   const { siteId, listId } = await getGraphListIds();
-  const resp = await fetch(`https://graph.microsoft.com/v1.0/sites/${siteId}/lists/${listId}/items/${id}?expand=fields(select=FormularDaten,Eingereicht_Von,Status,Kind_Vorname,Kind_Familienname,Jugendamt,Fachkraft,Assigned_Reviewer,Assigned_Reviewer_Mail)`, {
+  const resp = await fetch(`https://graph.microsoft.com/v1.0/sites/${siteId}/lists/${listId}/items/${id}?expand=fields(select=Title,FormularDaten,Eingereicht_Von,Status,Kind_Vorname,Kind_Familienname,Jugendamt,Fachkraft,Assigned_Reviewer,Assigned_Reviewer_Mail)`, {
     headers: { Authorization: 'Bearer ' + token }
   });
   if (!resp.ok) throw new Error('Eintrag nicht gefunden');
